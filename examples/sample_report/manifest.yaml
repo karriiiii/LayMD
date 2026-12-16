@@ -1,0 +1,23 @@
+schema_version: 1
+meta:
+  title: Работа библиотеки за I квартал 2026 года
+  author: Учебная библиотека
+  date: 2026-03-31
+layout: ./layout.yaml
+default_page_layout: default
+cells:
+  - id: overview
+    type: text
+    source: cells/01_intro.md
+  - id: loans_by_month
+    type: image
+    source: assets/loans.png
+    width_percent: 92
+    align: center
+    caption: Выдача книг по месяцам
+  - id: department_totals
+    type: table
+    page_layout: a3_landscape
+    source: cells/02_data.yaml
+    caption: Движение фонда и выдача книг по отделам за I квартал 2026 года
+    repeat_header: true

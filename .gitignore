@@ -1,0 +1,24 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+
+# Local builds and Word lock files
+*.docx
+*.lmd
+~$*
+
+# Editor and OS files
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

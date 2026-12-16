@@ -1,0 +1,10 @@
+schema_version: 1
+extends: presets/gost_basic.yaml
+page_layouts:
+  a3_landscape:
+    margins_mm: {left: 20, right: 20}
+    page_number: {position: top, align: right}
+block_rules:
+  table_cell: {space_before_pt: 7, space_after_pt: 7}
+  table_header: {space_before_pt: 7, space_after_pt: 7}
+  caption: {size_pt: 12}
