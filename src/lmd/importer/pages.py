@@ -159,6 +159,8 @@ def _read_story(section: Section, kind: str, warnings: list[str]) -> _Story:
     root = _story(section, kind, warnings)
     if root is None:
         return story
+    if root.xpath(".//m:oMath"):
+        warnings.append("Формулы в колонтитулах сохраняются только при импорте с --preserve-word.")
     if root.xpath(".//w:tbl | .//w:drawing | .//w:pict | .//w:hyperlink | .//w:ptab"):
         warnings.append("В сложном колонтитуле сохраняются только текст и поле PAGE.")
     paragraphs = root.xpath(".//w:p[not(ancestor::w:p)]")

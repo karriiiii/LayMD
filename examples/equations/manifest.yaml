@@ -1,0 +1,36 @@
+schema_version: 1
+meta:
+  title: Среднее значение и разброс измерений
+  language: ru-RU
+cells:
+  - id: introduction
+    type: text
+    source: cells/measurements.md
+  - id: series
+    type: table
+    data:
+      col_widths_percent: [46, 18, 18, 18]
+      col_aligns: [left, center, center, center]
+      border_color_hex: 9BB3BE
+      headers: ['Показатель', '$i=1$', '$i=2$', '$i=3$']
+      rows:
+        - ['Измерение $x_i$, мм', 9, 10, 11]
+        - ['Отклонение $x_i-\bar{x}$, мм', '−1', 0, 1]
+  - id: deviation_heading
+    type: text
+    content: |
+      ## 2. Стандартное отклонение
+
+      Для выборки из трёх измерений делим сумму квадратов отклонений на $n-1$.
+  - id: deviation
+    type: formula
+    source: cells/deviation.tex
+  - id: conclusion
+    type: text
+    content: |
+      ## 3. Проверка результата
+
+      Отклонения образуют вектор, сумма его координат равна нулю.
+  - id: check
+    type: formula
+    latex: '\vec{d}=\begin{pmatrix}-1\\0\\1\end{pmatrix},\qquad \sum_{i=1}^{3}{d_i}=0'

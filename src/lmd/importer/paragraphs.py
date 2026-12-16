@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterator
 from itertools import groupby
+from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
@@ -13,9 +14,10 @@ from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml.etree import _Element
 
+from ..equations import equation_source, inline_display
 from ..loader.markdown import parse_markdown
 
-_ESCAPES = str.maketrans({c: "\\" + c for c in "\\`*_[]<>#~|&"})
+_ESCAPES = str.maketrans({c: "\\" + c for c in "\\`*_[]<>#~|&$"})
 _MARKER = re.compile(r"^(?:(\d{1,9})([.)])(?=\s|$)|([+-])(?=\s|$)|(-)(?=-))")
 _MONOSPACE = {"consolas", "courier", "courier new", "cascadia code", "cascadia mono", "monaco"}
 _TEXT = {
@@ -131,7 +133,7 @@ class _Format(NamedTuple):
 
 class _Fragment(NamedTuple):
     text: str
-    fmt: _Format
+    fmt: _Format | None  # None marks a complete equation with its delimiters.
     url: str
 
 
@@ -141,7 +143,7 @@ def _markdown(fragments: list[_Fragment]) -> str:
         parts = []
         for fmt, runs in groupby(link, key=lambda f: f.fmt):
             text = "".join(run.text for run in runs)
-            parts.append("\n".join(fmt.apply(line) for line in text.split("\n")))
+            parts.append(text if fmt is None else "\n".join(fmt.apply(line) for line in text.split("\n")))
         label = "".join(parts)
         pieces.append(f"[{label}]({url})" if url else label)
     return _whitespace("".join(pieces))
@@ -221,7 +223,8 @@ def _warn(warnings: list[str], message: str) -> None:
 
 
 def _textbox_events(
-    node: _Element, parent: Paragraph, warnings: list[str], bookmarks: set[str] | None
+    node: _Element, parent: Paragraph, warnings: list[str], bookmarks: set[str] | None,
+    root: Path | None,
 ) -> Iterator[tuple[str, str]]:
     """Reflow the contents of one floating text box in the main text stream."""
     _warn(warnings, "Текст рамок перенесён в основной текст без исходного позиционирования.")
@@ -237,7 +240,7 @@ def _textbox_events(
 
     lines = []
     for paragraph in paragraphs(node):
-        for kind, value in paragraph_events(paragraph, warnings, bookmarks):
+        for kind, value in paragraph_events(paragraph, warnings, bookmarks, root=root):
             if kind == "text":
                 lines.append(value)
             else:
@@ -250,7 +253,8 @@ def _textbox_events(
 
 
 def paragraph_events(
-    paragraph: Paragraph, warnings: list[str], bookmarks: set[str] | None = None
+    paragraph: Paragraph, warnings: list[str], bookmarks: set[str] | None = None,
+    *, root: Path | None = None, plain: bool = False,
 ) -> list[tuple[str, str]]:
     """Keep drawings and explicit page breaks at their positions, even inside one run."""
     events = []
@@ -262,12 +266,19 @@ def paragraph_events(
 
     def flush() -> None:
         if fragments:
+            if plain:
+                value = "".join(f.text if f.fmt is None else f.text.replace("$", r"\$") for f in fragments)
+                events.append(("text", value))
+                fragments.clear()
+                return
             markdown = _markdown(fragments)
-            if any(f.url or any(f.fmt) for f in fragments):
-                plain = "".join(f.text for f in fragments)
-                if _visible_text(markdown) != plain:
+            if any(f.url or (f.fmt and any(f.fmt)) for f in fragments):
+                literal = "".join(f.text for f in fragments if f.fmt is not None)
+                if _visible_text(markdown) != literal:
                     warn("Для сохранения текста абзаца упрощено его выделение в Markdown.")
-                    markdown = escape_text(plain)
+                    markdown = _whitespace("".join(
+                        f.text if f.fmt is None else _escape_line(f.text) for f in fragments
+                    ))
             events.append(("text", markdown))
             fragments.clear()
 
@@ -276,7 +287,7 @@ def paragraph_events(
             warn("Гиперссылка на изображении пропущена.")
         for part in _graphic_parts(item, warnings):
             if part.tag == qn("w:txbxContent"):
-                for event in _textbox_events(part, paragraph, warnings, bookmarks):
+                for event in _textbox_events(part, paragraph, warnings, bookmarks, root):
                     flush()
                     events.append(event)
             elif rid := part.get(qn("r:embed")):
@@ -284,6 +295,25 @@ def paragraph_events(
                 events.append(("image", rid))
             else:
                 warn("Пропущен рисунок без встроенного изображения.")
+
+    def equation(item: _Element, url: str) -> None:
+        if any(instruction):
+            return
+        if item.tag == qn("m:oMathPara"):
+            for child in item.findall(qn("m:oMath")):
+                latex = equation_source(child, root, warnings)
+                if inline_display(paragraph._p):
+                    fragments.append(_Fragment("$" + latex + "$", None, url))
+                elif plain:
+                    if fragments and fragments[-1].fmt is None:
+                        fragments.append(_Fragment("\n", _Format("", False, False, False, None), ""))
+                    fragments.append(_Fragment("$$" + latex + "$$", None, ""))
+                else:
+                    flush()
+                    events.append(("formula", latex))
+        else:
+            latex = equation_source(item, root, warnings)
+            fragments.append(_Fragment("$" + latex + "$", None, url))
 
     def read_run(element: _Element, url: str) -> None:
         fmt = _Format.of(Run(element, paragraph))
@@ -302,6 +332,9 @@ def paragraph_events(
                 continue
             if item.tag == qn("w:t"):
                 text = item.text or ""
+            elif item.tag in (qn("m:oMath"), qn("m:oMathPara")):
+                equation(item, url)
+                continue
             elif item.tag in _TEXT:
                 text = _TEXT[item.tag]
             elif item.tag == qn("w:br"):
@@ -338,7 +371,7 @@ def paragraph_events(
             elif item.tag in _CONTAINERS:
                 walk(item, url)
             elif item.tag in (qn("m:oMath"), qn("m:oMathPara")):
-                warn("Формулы Word пропущены.")
+                equation(item, url)
 
     walk(paragraph._p)
     flush()

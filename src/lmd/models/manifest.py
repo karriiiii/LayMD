@@ -45,6 +45,19 @@ class TextCell(Cell):
         return self
 
 
+class FormulaCell(Cell):
+    type: Literal["formula"]
+    source: Name | None = None
+    latex: Name | None = Field(default=None, validation_alias=AliasChoices("latex", "content"))
+    align: Side | None = None
+
+    @model_validator(mode="after")
+    def check_source(self) -> Self:
+        if (self.source is None) == (self.latex is None):
+            raise ValueError(f"{self.id}: укажите ровно одно поле source или latex")
+        return self
+
+
 class ImageCell(Cell):
     type: Literal["image"]
     source: Name
@@ -91,7 +104,9 @@ class PageBreakCell(Cell):
     kind: Literal["page", "column"] = "page"
 
 
-DocumentCell = Annotated[TextCell | TableCell | ImageCell | PageBreakCell, Field(discriminator="type")]
+DocumentCell = Annotated[
+    TextCell | FormulaCell | TableCell | ImageCell | PageBreakCell, Field(discriminator="type")
+]
 
 
 class Manifest(Schema):
@@ -99,6 +114,7 @@ class Manifest(Schema):
     meta: Metadata = Field(default_factory=Metadata)
     layout: Name = "./layout.yaml"
     word_layout: bool = False
+    math: bool = True
     default_page_layout: Name = "default"
     cells: list[DocumentCell]
 

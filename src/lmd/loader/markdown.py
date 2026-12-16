@@ -7,6 +7,9 @@ from markdown_it.tree import SyntaxTreeNode
 
 from ..errors import LmdError
 from ..models.table import MAX_COLUMNS
+from .math_rules import math_block, math_inline, split_math
+
+__all__ = ["parse_markdown", "split_math"]
 
 
 def _word_span(state: StateInline, silent: bool) -> bool:
@@ -33,8 +36,14 @@ def _word_span(state: StateInline, silent: bool) -> bool:
     return False
 
 
-def parse_markdown(text: str) -> SyntaxTreeNode:
+def parse_markdown(text: str, *, math: bool = True) -> SyntaxTreeNode:
     parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+    if math:
+        parser.inline.ruler.after("backticks", "math_inline", math_inline)
+        parser.block.ruler.after(
+            "fence", "math_block", math_block,
+            {"alt": ["paragraph", "reference", "blockquote", "list"]},
+        )
     parser.inline.ruler.before("html_inline", "word_span", _word_span)
     root = SyntaxTreeNode(parser.parse(text))
     for node in root.walk():

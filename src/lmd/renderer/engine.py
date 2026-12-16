@@ -13,6 +13,7 @@ from ..loader.resolver import Project, load_project
 from ..models.manifest import PageBreakCell
 from ..output import atomic_output
 from .context import RenderContext
+from .formula_block import render_formula
 from .image_block import render_image
 from .markdown_block import render_text
 from .oxml_utils import clear_template_dates
@@ -34,6 +35,7 @@ def _page_break(ctx: RenderContext, cell: PageBreakCell) -> None:
 
 RENDERERS: dict[str, Callable] = {
     "text": render_text,
+    "formula": render_formula,
     "image": render_image,
     "table": render_table,
     "page_break": _page_break,

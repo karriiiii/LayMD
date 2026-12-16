@@ -17,12 +17,13 @@ from docx.image.image import Image
 from markdown_it.tree import SyntaxTreeNode
 from pydantic import BaseModel, ValidationError
 
+from ..equations import MATH_TYPES, Equations
 from ..errors import LmdError
 from ..models.layout import Layout, deep_merge
-from ..models.manifest import ImageCell, Manifest, TableCell, TextCell
+from ..models.manifest import FormulaCell, ImageCell, Manifest, TableCell, TextCell
 from ..models.table import TableData
 from .archive import open_project
-from .markdown import parse_markdown
+from .markdown import parse_markdown, split_math
 
 if TYPE_CHECKING:
     from ..word_layout import WordLayout
@@ -45,6 +46,8 @@ class Project:
     tables: dict[str, TableData] = field(default_factory=dict)
     images: dict[str, bytes] = field(default_factory=dict, repr=False)
     word_layout: "WordLayout | None" = field(default=None, repr=False)
+    equations: Equations = field(default_factory=Equations, repr=False)
+    table_parts: dict[str, list[tuple[str, str]]] = field(default_factory=dict, repr=False)
 
 
 def _check_strings(value: Any, path: Path) -> None:
@@ -197,11 +200,24 @@ def _load_inputs(project: Project, root: Path) -> None:
                 else:
                     text = cell.content or ""
                 project.texts[cell.id] = text
-                project.markdown[cell.id] = parse_markdown(text)
+                project.markdown[cell.id] = parse_markdown(text, math=project.manifest.math)
+                for node in project.markdown[cell.id].walk():
+                    if node.type in MATH_TYPES:
+                        project.equations.register(root, node.content)
                 if cell.numbering or cell.bookmarks:
                     nodes = project.markdown[cell.id].children
                     if cell.content != "" and (not nodes or nodes[0].type == "table"):
                         errors.append(f"{cell.id}: для numbering и bookmarks нужен первый абзац")
+            elif isinstance(cell, FormulaCell):
+                if cell.source:
+                    path = _source(root, cell.source, "cells", (".tex", ".latex"))
+                    latex = path.read_text(encoding="utf-8-sig").strip()
+                    _check_strings(latex, path)
+                else:
+                    assert cell.latex is not None
+                    latex = cell.latex
+                project.equations.register(root, latex)
+                project.texts[cell.id] = latex
             elif isinstance(cell, TableCell):
                 if cell.source:
                     path = _source(root, cell.source, "cells", (".yaml", ".yml", ".json"))
@@ -210,6 +226,15 @@ def _load_inputs(project: Project, root: Path) -> None:
                     assert cell.data is not None  # Guaranteed by the tagged manifest model.
                     project.tables[cell.id] = cell.data
                 for row, col, entry in project.tables[cell.id].placements():
+                    if project.manifest.math and isinstance(entry.text, str) and "$" in entry.text:
+                        try:
+                            parts = split_math(entry.text)
+                            project.table_parts[entry.text] = parts
+                            for kind, source in parts:
+                                if kind in MATH_TYPES:
+                                    project.equations.register(root, source)
+                        except LmdError as exc:
+                            errors.append(f"{cell.id}: строка {row + 1}, столбец {col + 1}. {exc}")
                     if entry.role is not None and entry.role not in project.layout.block_rules:
                         errors.append(
                             f"{cell.id}: неизвестная роль role {entry.role!r} "
@@ -224,6 +249,27 @@ def _load_inputs(project: Project, root: Path) -> None:
         raise LmdError("\n".join(errors))
 
 
+def _legacy_word_import(manifest: Manifest) -> bool:
+    """Recognize v0.3.0 exports, whose authors never opted into dollar math."""
+    if "math" in manifest.model_fields_set:
+        return False
+    if manifest.word_layout:
+        return True
+    # Portable imports before 0.3.1 had no format marker. Match the complete
+    # generated naming scheme, never a single file name or user-specific path.
+    required = {"meta", "layout", "default_page_layout"}
+    if not required.issubset(manifest.model_fields_set) or manifest.layout != "./layout.yaml":
+        return False
+    for index, cell in enumerate(manifest.cells, 1):
+        if isinstance(cell, FormulaCell) or cell.id != f"{cell.type}_{index:03}":
+            return False
+        if isinstance(cell, TextCell) and cell.content != "" and cell.source != f"cells/{index:03}_text.md":
+            return False
+        if isinstance(cell, TableCell) and cell.source != f"cells/{index:03}_table.yaml":
+            return False
+    return bool(manifest.cells)
+
+
 def load_project(path: Path | str) -> Project:
     """Read a project directory or .lmd archive, validating metadata and all sources."""
     archived = not Path(path).is_dir()
@@ -231,6 +277,8 @@ def load_project(path: Path | str) -> Project:
         root = folder.resolve()
         file = root / "manifest.yaml"
         manifest = _validate(Manifest, _read(file), file)
+        if _legacy_word_import(manifest):
+            manifest.math = False
         layout, external = _layout(root, manifest.layout, archived)
         project = Project(manifest, layout, external)
         _load_inputs(project, root)

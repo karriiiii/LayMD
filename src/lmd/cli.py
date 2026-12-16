@@ -1,6 +1,7 @@
 """Command-line entry point for Layout Markdown."""
 
 from contextlib import contextmanager
+from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
 
@@ -17,6 +18,21 @@ ProjectPath = Annotated[Path, typer.Argument(help="Папка проекта и�
 Folder = Annotated[Path, typer.Argument(help="Папка проекта")]
 Destination = Annotated[Path | None, typer.Argument(help="Выходной путь")]
 OutputOption = Annotated[Path | None, typer.Option("--output", "-o", help="Выходной путь")]
+
+
+def _version(show: bool) -> None:
+    if show:
+        console.print(f"lmd {version('lmd')}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    show_version: Annotated[bool, typer.Option(
+        "--version", callback=_version, is_eager=True, help="Показать версию lmd."
+    )] = False,
+) -> None:
+    """Сборка документов и импорт из Word в Layout Markdown."""
 
 
 @contextmanager
@@ -40,6 +56,7 @@ def init(path: Folder = Path(".")) -> None:
     files = {
         "manifest.yaml": (
             "schema_version: 1\n"
+            "math: true\n"
             "meta: {title: Новый отчёт, author: ''}\n"
             "layout: ./layout.yaml\n"
             "default_page_layout: default\n"

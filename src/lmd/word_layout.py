@@ -12,15 +12,17 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from pydantic import Field
 
+from .equations import equation_source
 from .errors import LmdError
 from .loader.resolver import Project
 from .models.layout import Schema
 from .models.manifest import ImageCell, TableCell, TextCell
-from .word_text import fill_paragraph, strip_paragraph
+from .word_text import EQUATION, fill_paragraph, math_text, strip_paragraph
 
 _DIRECTORY = "word-layout"
 _PORTABLE = "Для изменения структуры или стилей укажите word_layout: false в manifest.yaml."
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_SEPARATORS = {"math_inline": EQUATION, "hardbreak": "\n", "softbreak": " "}
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -28,14 +30,16 @@ class Binding(Schema):
     paragraph: int = Field(ge=0)
     slot: int = Field(ge=0)
     runs: str
+    lines: list[Annotated[int, Field(ge=0)] | None] = Field(default_factory=list)
 
 
 class LayoutIndex(Schema):
-    version: int = Field(ge=1, le=1)
+    version: int = Field(ge=1, le=2)
     structure: Digest
     parts: dict[str, Digest]
     media: dict[str, str]
     bindings: list[Binding]
+    equations: list[Digest] = Field(default_factory=list)
 
 
 def _content(project: Project) -> tuple[list[str], str]:
@@ -52,15 +56,15 @@ def _content(project: Project) -> tuple[list[str], str]:
             values.append(value)
 
     for cell in project.manifest.cells:
-        structure.append(cell.model_dump(mode="json", exclude={"content", "source", "data", "caption"}))
+        structure.append(cell.model_dump(mode="json", exclude={"content", "source", "data", "caption", "latex"}))
         if isinstance(cell, TextCell):
             for node in project.markdown[cell.id].walk():
                 if node.type not in ("root", "inline"):
                     structure.append([node.type, node.tag, node.attrs])
                 if node.type == "inline":
                     add("".join(
-                        "\n" if n.type == "hardbreak" else " " if n.type == "softbreak" else n.content
-                        for n in node.walk() if n.type in ("hardbreak", "softbreak", "text", "code_inline")
+                        _SEPARATORS.get(n.type, n.content) for n in node.walk()
+                        if n.type in _SEPARATORS or n.type in ("text", "code_inline")
                     ))
                 elif node.type in ("fence", "code_block"):
                     add(node.content.removesuffix("\n"))
@@ -79,7 +83,16 @@ def _content(project: Project) -> tuple[list[str], str]:
                         structure.append(len(row))
                         for entry in row:
                             structure.append(entry.model_dump(exclude={"text"}))
-                            for line in str(entry.text if entry.text is not None else "").split("\n"):
+                            text = str(entry.text if entry.text is not None else "")
+                            if text in project.table_parts:
+                                parts = project.table_parts[text]
+                                if any(kind != "text" for kind, _ in parts):
+                                    structure.append([kind for kind, _ in parts])
+                                text = "".join(
+                                    value if kind == "text" else EQUATION if kind == "math_inline" else ""
+                                    for kind, value in parts
+                                )
+                            for line in text.split("\n"):
                                 add(line)
             else:
                 structure.append(sha256(project.images[cell.id]).hexdigest())
@@ -97,8 +110,24 @@ def _match(document: Document, texts: list[str]) -> list[Binding]:
     bindings = []
     for i, element in enumerate(document.element.body.iter(qn("w:p"))):
         paragraph = Paragraph(element, document)
-        value = paragraph.text
+        value = math_text(element) if element.xpath(".//m:oMath") else paragraph.text
         if not value:
+            continue
+        # YAML uses the same newline for two table paragraphs and for a manual
+        # break in one paragraph. Reconstruct the latter using its actual runs.
+        if "\n" in value and element.xpath("ancestor::w:tc"):
+            if not value.strip("\n"):
+                continue
+            slots = []
+            for line in value.split("\n"):
+                if line and not available[line]:
+                    raise LmdError(f"Нет соответствия для строки таблицы в абзаце Word {i+1}.")
+                slots.append(available[line].popleft() if line else None)
+            spec = strip_paragraph(element, value)
+            if spec is None:
+                raise LmdError(f"Неподдерживаемая структура таблицы в абзаце Word {i+1}.")
+            first = next(slot for slot in slots if slot is not None)
+            bindings.append(Binding(paragraph=i, slot=first, lines=slots, runs=spec))
             continue
         choice = next(element.iterancestors(_MC + "Choice"), None)
         fallback = next(element.iterancestors(_MC + "Fallback"), None)
@@ -122,6 +151,18 @@ def _match(document: Document, texts: list[str]) -> list[Binding]:
     return bindings
 
 
+def _equation_hash(value: str) -> str:
+    return sha256(value.encode("utf-8")).hexdigest()
+
+
+def _bind_equations(document: Document, project: Project) -> list[str]:
+    """Verify document order before using positional bindings for formula edits."""
+    originals = [equation_source(e) for e in document.element.body.iter(qn("m:oMath"))]
+    if originals != project.equations.order:
+        raise LmdError("Не удалось сопоставить формулы Word. Повторите импорт без --preserve-word.")
+    return [_equation_hash(source) for source in originals]
+
+
 @dataclass
 class WordLayout:
     index: LayoutIndex
@@ -129,14 +170,15 @@ class WordLayout:
 
     @classmethod
     def capture(cls, document: Document, project: Project) -> "WordLayout":
-        """Consume the in-memory import document, leaving no body text in the template."""
+        """Strip ordinary body text, preserving original math for unedited slots."""
         from .word_parts import split_parts
 
         texts, digest = _content(project)
+        equations = _bind_equations(document, project)
         bindings = _match(document, texts)
         parts, media = split_parts(document, project.images)
         index = LayoutIndex(
-            version=1, structure=digest, media=media, bindings=bindings,
+            version=2, structure=digest, media=media, bindings=bindings, equations=equations,
             parts={name: sha256(data).hexdigest() for name, data in parts.items()},
         )
         return cls(index, parts)
@@ -190,9 +232,25 @@ class WordLayout:
             if b.paragraph <= previous or b.paragraph >= len(paragraphs) or b.slot >= len(values):
                 raise LmdError("Повреждена карта абзацев Word.")
             previous = b.paragraph
-            if not fill_paragraph(paragraphs[b.paragraph], b.runs, values[b.slot]):
+            value = values[b.slot]
+            if b.lines:
+                slots = [slot for slot in b.lines if slot is not None]
+                if not slots or slots[0] != b.slot or max(slots) >= len(values):
+                    raise LmdError("Повреждена карта строк таблицы Word.")
+                value = "\n".join(values[slot] if slot is not None else "" for slot in b.lines)
+                used.update(slots)
+            if not fill_paragraph(paragraphs[b.paragraph], b.runs, value):
                 raise LmdError(f"Нельзя сохранить разметку абзаца Word {b.paragraph+1}. {_PORTABLE}")
             used.add(b.slot)
         if len(used) != len(values):
             raise LmdError("Карта Word не охватывает все текстовые блоки.")
+        if self.index.version == 2:
+            originals = list(document.element.body.iter(qn("m:oMath")))
+            sources = project.equations.order
+            if len(originals) != len(sources) or len(originals) != len(self.index.equations):
+                raise LmdError(f"Изменилось количество формул Word. {_PORTABLE}")
+            for original, source, digest in zip(originals, sources, self.index.equations, strict=True):
+                # Keep native formatting (including Word-specific options) unless edited.
+                if _equation_hash(source) != digest:
+                    original.getparent().replace(original, project.equations.copy(source))
         return document

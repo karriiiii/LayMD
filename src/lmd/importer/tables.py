@@ -1,5 +1,7 @@
 """Read the physical Word table grid without duplicating merged cells."""
 
+from pathlib import Path
+
 from docx.oxml.ns import qn
 from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.shared import Twips
@@ -7,6 +9,7 @@ from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
 from ..models.table import MAX_COLUMNS, TableData, TableEntry
+from .paragraphs import paragraph_events
 from .styles import Styles
 
 _ALIGN = {"start": "left", "left": "left", "center": "center", "end": "right", "right": "right"}
@@ -26,15 +29,19 @@ def _warn(warnings: list[str], message: str) -> None:
         warnings.append(message)
 
 
-def _cell_text(cell: _Cell, warnings: list[str]) -> str:
+def _cell_text(cell: _Cell, warnings: list[str], root: Path | None) -> str:
     lines = []
     for block in cell.iter_inner_content():
         if isinstance(block, Paragraph):
-            lines.append(block.text)
+            if block._p.xpath(".//m:oMath"):
+                events = paragraph_events(block, warnings, root=root, plain=True)
+                lines.append("".join(value for kind, value in events if kind == "text"))
+            else:
+                lines.append(block.text.replace("$", r"\$"))
         else:
             _warn(warnings, "Вложенные таблицы преобразованы в текст с табуляцией.")
             for row in block.rows:
-                texts = (_cell_text(_Cell(tc, block), warnings) for tc in row._tr.tc_lst)
+                texts = (_cell_text(_Cell(tc, block), warnings, root) for tc in row._tr.tc_lst)
                 lines.append("\t".join(texts))
     return "\n".join(lines)
 
@@ -78,7 +85,7 @@ def _grid_properties(table: Table, warnings: list[str]) -> dict:
     return settings
 
 
-def _entry(cell: _Cell, warnings: list[str], styles: Styles | None) -> TableEntry:
+def _entry(cell: _Cell, warnings: list[str], styles: Styles | None, root: Path | None) -> TableEntry:
     paragraphs = cell.paragraphs
     role = None
     if styles and paragraphs:
@@ -93,7 +100,7 @@ def _entry(cell: _Cell, warnings: list[str], styles: Styles | None) -> TableEntr
     vertical = cell.vertical_alignment
     fill = cell._tc.xpath("./w:tcPr/w:shd/@w:fill")
     entry = TableEntry(
-        text=_cell_text(cell, warnings),
+        text=_cell_text(cell, warnings, root),
         role=role,
         hidden_borders=_hidden_borders(cell),
         colspan=cell._tc.grid_span,
@@ -146,7 +153,7 @@ def _widths(table: Table, count: int, warnings: list[str]) -> dict:
 
 
 def read_table(
-    table: Table, warnings: list[str], styles: Styles | None = None,
+    table: Table, warnings: list[str], styles: Styles | None = None, *, root: Path | None = None,
 ) -> tuple[TableData, bool]:
     """Convert each physical row once, tracking open vertical spans by grid column."""
     count = len(table._tbl.xpath("./w:tblGrid/w:gridCol"))
@@ -182,11 +189,11 @@ def read_table(
                 for edge in _hidden_borders(cell):
                     if edge != "top" and edge not in parent.hidden_borders:
                         parent.hidden_borders.append(edge)
-                if extra := _cell_text(cell, warnings).strip():
+                if extra := _cell_text(cell, warnings, root).strip():
                     parent.text = f"{parent.text}\n{extra}"
                 current[col] = parent
             else:
-                entry = _entry(cell, warnings, styles)
+                entry = _entry(cell, warnings, styles, root)
                 entries.append(entry)
                 if header_count == i and not repeated:
                     styled.extend(

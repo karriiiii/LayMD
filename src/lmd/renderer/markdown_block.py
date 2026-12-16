@@ -10,6 +10,7 @@ from markdown_it.tree import SyntaxTreeNode
 from ..models.manifest import TextCell
 from .bookmarks import add_bookmarks
 from .context import ALIGNMENTS, RenderContext
+from .formula_block import add_equation, display_role
 from .oxml_utils import make_hyperlink, new_list, number_paragraph
 from .table_block import create_table_grid
 
@@ -31,16 +32,20 @@ class _MarkdownRenderer:
         marks: frozenset[str] = frozenset(),
     ) -> None:
         for child in node.children:
+            if child.type == "math_inline":
+                add_equation(self.ctx, paragraph, child.content)
+                continue
             if child.type == "link":
                 href = str(child.attrGet("href") or "")
-                start = len(paragraph.runs)
+                start = len(paragraph._p)
                 self.inline(child, paragraph, marks)
+                elements = list(paragraph._p)[start:]
                 if href.startswith("#"):
                     name = unquote(href[1:])
                     if name in self.ctx.bookmarks:
-                        make_hyperlink(paragraph, paragraph.runs[start:], "#" + name)
+                        make_hyperlink(paragraph, elements, "#" + name)
                 elif href.lower().startswith(("https://", "http://", "mailto:")):
-                    make_hyperlink(paragraph, paragraph.runs[start:], href)
+                    make_hyperlink(paragraph, elements, href)
                 continue
             if child.children:
                 self.inline(child, paragraph, marks | {child.type})
@@ -125,6 +130,10 @@ class _MarkdownRenderer:
                 self.blocks(block, "quote", depth, num_id)
             elif block.type == "table":
                 self.table(block)
+            elif block.type == "math_block":
+                role = self.role or display_role(self.ctx)
+                paragraph = self.paragraph(role, depth, num_id)
+                add_equation(self.ctx, paragraph, block.content, display=True, role=role)
             elif block.type in ("fence", "code_block"):
                 paragraph = self.paragraph("code", depth, num_id)
                 paragraph.add_run(block.content.removesuffix("\n"))

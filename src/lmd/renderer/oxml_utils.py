@@ -10,7 +10,6 @@ from docx.shape import InlineShape
 from docx.styles.style import ParagraphStyle
 from docx.table import Table, _Cell, _Row
 from docx.text.paragraph import Paragraph
-from docx.text.run import Run
 from lxml.etree import _Element
 
 from ..models.layout import NumberingLevel
@@ -32,17 +31,17 @@ def set_alt_text(shape: InlineShape, text: str) -> None:
     shape._inline.docPr.set("descr", text)
 
 
-def make_hyperlink(paragraph: Paragraph, runs: list[Run], url: str) -> None:
-    """Keep all styled parts of one label in the same Word hyperlink."""
-    if not runs:
+def make_hyperlink(paragraph: Paragraph, elements: list[_Element], url: str) -> None:
+    """Keep styled runs and inline equations in their original order."""
+    if not elements:
         return
     link = _word("hyperlink")
     if url.startswith("#"):
         link.set(qn("w:anchor"), url[1:])
     else:
         link.set(qn("r:id"), paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True))
-    runs[0]._r.addprevious(link)
-    link.extend(run._r for run in runs)
+    elements[0].addprevious(link)
+    link.extend(elements)
 
 
 def apply_style(paragraph: Paragraph, style: ParagraphStyle) -> None:

@@ -10,6 +10,7 @@ from docx.table import _Cell
 from ..models.manifest import TableCell
 from ..models.table import TableData
 from .context import ALIGNMENTS, RenderContext
+from .formula_block import add_equation
 from .oxml_utils import (
     hide_cell_borders,
     repeat_header,
@@ -111,19 +112,25 @@ def render_table(ctx: RenderContext, cell: TableCell) -> None:
             target = target.merge(grid[i + entry.rowspan - 1][j + entry.colspan - 1])
         target.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT[entry.vertical_align.upper()]
         paragraph = target.paragraphs[0]
-        run = paragraph.add_run("" if entry.text is None else str(entry.text))
-        if entry.bold is not None:
-            run.bold = entry.bold
-        if entry.italic is not None:
-            run.italic = entry.italic
-        if entry.underline is not None:
-            run.underline = entry.underline
         fallback = "table_header" if i < header_count else "table_cell"
-        ctx.style(paragraph, cell.role or entry.role or fallback)
+        role = cell.role or entry.role or fallback
+        ctx.style(paragraph, role)
+        align = entry.align or (data.col_aligns[j] if data.col_aligns else None)
+        text = "" if entry.text is None else str(entry.text)
+        for kind, value in ctx.project.table_parts.get(text, [("text", text)]):
+            if kind != "text":
+                add_equation(ctx, paragraph, value, display=kind == "math_block", role=role, align=align)
+                continue
+            run = paragraph.add_run(value)
+            if entry.bold is not None:
+                run.bold = entry.bold
+            if entry.italic is not None:
+                run.italic = entry.italic
+            if entry.underline is not None:
+                run.underline = entry.underline
         if (cell.caption and ctx.project.layout.captions.table.position == "below"
                 and i + entry.rowspan == len(grid)):
             paragraph.paragraph_format.keep_with_next = True
-        align = entry.align or (data.col_aligns[j] if data.col_aligns else None)
         if align:
             paragraph.alignment = ALIGNMENTS[align]
     ctx.caption("table", cell.caption, "below")

@@ -2,13 +2,16 @@
 
 import re
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 from docx.document import Document
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from ..errors import LmdError
 from ..models.layout import Captions
 from .images import ImageFiles, drawing_info
 from .numbering import Numbering
@@ -47,6 +50,16 @@ def body_sections(document: Document, warnings: list[str]) -> Iterator[list[Para
                 yield Paragraph(element, document)
             elif element.tag == qn("w:tbl"):
                 yield Table(element, document)
+            elif element.tag in (qn("m:oMath"), qn("m:oMathPara")):
+                # Some producers place display equations directly under w:body.
+                wrapper = OxmlElement("w:p")
+                if element.tag == qn("m:oMath"):
+                    display = OxmlElement("m:oMathPara")
+                    display.append(deepcopy(element))
+                else:
+                    display = deepcopy(element)
+                wrapper.append(display)
+                yield Paragraph(wrapper, document)
             elif element.tag in (qn("w:sdtContent"), qn("w:sdt"), qn("w:ins"), qn("w:moveTo"), qn("w:customXml")):
                 yield from walk(element)
             elif element.tag not in (qn("w:sectPr"), qn("w:sdtPr"), qn("w:sdtEndPr"),
@@ -56,7 +69,9 @@ def body_sections(document: Document, warnings: list[str]) -> Iterator[list[Para
     blocks = []
     for block in walk(body):
         boundary = isinstance(block, Paragraph) and block._p.xpath("./w:pPr/w:sectPr")
-        if not boundary or block._p.xpath(".//w:t | .//w:br | .//w:drawing | .//w:tab | .//w:bookmarkStart"):
+        if not boundary or block._p.xpath(
+            ".//w:t | .//m:oMath | .//w:br | .//w:drawing | .//w:tab | .//w:bookmarkStart"
+        ):
             blocks.append(block)
         if boundary:
             yield blocks
@@ -70,7 +85,9 @@ def _text(paragraph: Paragraph, value: str, styles: Styles) -> Text:
     role, override = styles.paragraph(paragraph, is_list=numbering is not None)
     caption = None
     heading = bool(re.fullmatch(r"h[1-6]", role))
-    if role == "code" and not paragraph._p.xpath(".//w:drawing | .//w:br[@w:type='page' or @w:type='column']"):
+    if role == "code" and not paragraph._p.xpath(
+        ".//m:oMath | .//w:drawing | .//w:br[@w:type='page' or @w:type='column']"
+    ):
         literal = paragraph.text
         size = max((len(m) for m in re.findall("~+", literal)), default=0)
         fence = "~" * max(3, size + 1)
@@ -79,7 +96,7 @@ def _text(paragraph: Paragraph, value: str, styles: Styles) -> Text:
         value = "> " + value.replace("\n", "\n> ")
     elif heading:
         value = "#" * int(role[1]) + " " + value.replace("  \n", "&#10;")
-    elif role == "caption":
+    elif role == "caption" and not paragraph._p.xpath(".//m:oMath"):
         caption = paragraph.text
     return Text(value, override, numbering, caption, heading=heading)
 
@@ -90,10 +107,20 @@ def read_blocks(
     for item in items:
         if isinstance(item, Table):
             try:
-                data, repeat = read_table(item, warnings, styles)
+                data, repeat = read_table(item, warnings, styles, root=images.root)
+            except LmdError:
+                raise
             except (ValueError, IndexError) as exc:
                 warnings.append(f"Таблица преобразована в текст. Причина — {exc}")
                 for row in item._tbl.tr_lst:
+                    if row.xpath(".//m:oMath"):
+                        for node in row.xpath(".//w:p"):
+                            for kind, value in paragraph_events(Paragraph(node, item), warnings, root=images.root):
+                                if kind == "text":
+                                    yield Text(value)
+                                elif kind == "formula":
+                                    yield {"type": "formula", "latex": value}
+                        continue
                     value = "\t".join("".join(tc.xpath(".//w:t/text()")) for tc in row.tc_lst)
                     if value:
                         yield Text(escape_text(value))
@@ -101,7 +128,7 @@ def read_blocks(
                 yield {"type": "table", "data": data, "repeat_header": repeat}
             continue
 
-        events = paragraph_events(item, warnings, bookmarks)
+        events = paragraph_events(item, warnings, bookmarks, root=images.root)
         names = paragraph_bookmarks(item)
         if not events:
             # An empty Word paragraph has height, even though blank Markdown has none.
@@ -109,7 +136,7 @@ def read_blocks(
             yield {"type": "text", "content": "", "role": override or (role if role != "body" else None),
                    "bookmarks": names or None}
             continue
-        if names and not any(kind == "text" for kind, _ in events):
+        if names and not any(kind in ("text", "formula") for kind, _ in events):
             yield {"type": "text", "content": "", "bookmarks": names}
         drawings = drawing_info(item, warnings)
         if drawings and len(events) > 1:
@@ -119,6 +146,15 @@ def read_blocks(
                 text = _text(item, value, styles)
                 text.bookmarks, names = names, []
                 yield text
+            elif kind == "formula":
+                _, role = styles.paragraph(item)
+                if names or list_info(item):
+                    yield Text("$$" + value + "$$", role, list_info(item), bookmarks=names)
+                    names = []
+                else:
+                    align = str(item._p.xpath("string(.//m:oMathParaPr/m:jc/@m:val)"))
+                    yield {"type": "formula", "latex": value, "role": role,
+                           "align": align if align in ("left", "right", "center") else "center"}
             elif kind == "textbox":
                 yield {"type": "text", "markdown": value}
             elif kind == "image":

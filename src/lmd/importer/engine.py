@@ -67,6 +67,9 @@ def _save_cell(root: Path, index: int, block: dict) -> dict:
     if kind == "table":
         block["source"] = f"cells/{index:03}_table.yaml"
         _write_yaml(root / block["source"], _table_values(block.pop("data")))
+    if kind == "formula":
+        block["source"] = f"cells/{index:03}_formula.tex"
+        (root / block["source"]).write_text(block.pop("latex") + "\n", encoding="utf-8", newline="\n")
     return {"id": name, **{k: v for k, v in block.items() if v is not None}}
 
 
@@ -100,7 +103,7 @@ def _write_project(document: WordDocument, root: Path, preserve_word: bool = Fal
             cells[start]["page_layout"] = name
     manifest = {
         "schema_version": 1, "meta": _metadata(document, warnings), "layout": "./layout.yaml",
-        "default_page_layout": "default", "cells": cells,
+        "default_page_layout": "default", "math": True, "cells": cells,
     }
     _write_yaml(root / "manifest.yaml", manifest)
     _write_yaml(root / "layout.yaml", {
