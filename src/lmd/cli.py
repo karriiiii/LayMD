@@ -8,7 +8,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from . import LmdError, build, import_docx, load_project, pack, unpack
+from . import LmdError, build, import_docx, load_project, make_portable, pack, unpack
 
 app = typer.Typer(help="Сборка документов и импорт из Word в Layout Markdown.", no_args_is_help=True)
 console = Console(markup=False, highlight=False)
@@ -44,10 +44,16 @@ def _diagnostics():
         raise typer.Exit(1) from exc
 
 
-def _output(argument: Path | None, option: Path | None, default: Path) -> Path:
+def _output(argument: Path | None, option: Path | None) -> Path | None:
     if argument is not None and option is not None:
         raise LmdError("Укажите выходной путь один раз")
-    return argument or option or default
+    return argument or option
+
+
+def _saved_project(result: Path, notes: list[str]) -> None:
+    for note in notes:
+        errors.print(f"Предупреждение: {note}", style="yellow")
+    console.print(f"Проект сохранён в {result}")
 
 
 @app.command()
@@ -92,11 +98,24 @@ def import_docx_command(
     """Импортировать DOCX в папку проекта или архив .lmd рядом с исходником."""
     with _diagnostics():
         notes: list[str] = []
-        target = _output(destination, output, source.with_suffix(".lmd"))
+        target = _output(destination, output) or source.with_suffix(".lmd")
         result = import_docx(source, target, warnings=notes, preserve_word=preserve_word)
-        for note in notes:
-            errors.print(f"Предупреждение: {note}", style="yellow")
-        console.print(f"Проект сохранён в {result}")
+        _saved_project(result, notes)
+
+
+@app.command("portable")
+def portable_command(
+    source: ProjectPath, destination: Destination = None, output: OutputOption = None
+) -> None:
+    """Создать копию проекта без привязки к разметке Word.
+
+    Укажите папку или архив .lmd. По умолчанию рядом с исходным проектом
+    создаётся архив с суффиксом _portable.lmd.
+    """
+    with _diagnostics():
+        notes: list[str] = []
+        result = make_portable(source, _output(destination, output), warnings=notes)
+        _saved_project(result, notes)
 
 
 @app.command("validate")
@@ -114,7 +133,7 @@ def build_command(
     """Проверить проект и собрать документ Word."""
     with _diagnostics():
         name = project.resolve().name if project.is_dir() else project.stem
-        target = _output(destination, output, Path(f"{name}.docx"))
+        target = _output(destination, output) or Path(f"{name}.docx")
         # A default import followed by a default build can otherwise replace the original.
         if destination is None and output is None and target.exists():
             target = Path(f"{name}_rebuilt.docx")
@@ -133,7 +152,7 @@ def pack_command(
     """Упаковать папку проекта в переносимый архив .lmd."""
     with _diagnostics():
         default = Path(f"{project.resolve().name}.lmd")
-        result = pack(project, _output(destination, output, default))
+        result = pack(project, _output(destination, output) or default)
         console.print(f"Архив сохранён в {result}")
 
 
@@ -143,5 +162,5 @@ def unpack_command(
 ) -> None:
     """Распаковать .lmd в новую или пустую папку."""
     with _diagnostics():
-        result = unpack(archive, _output(destination, output, Path(archive.stem)))
+        result = unpack(archive, _output(destination, output) or Path(archive.stem))
         console.print(f"Проект распакован в {result}")

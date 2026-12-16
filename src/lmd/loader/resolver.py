@@ -26,6 +26,7 @@ from .archive import open_project
 from .markdown import parse_markdown, split_math
 
 if TYPE_CHECKING:
+    from ..formatting import Formatting
     from ..word_layout import WordLayout
 
 Model = TypeVar("Model", bound=BaseModel)
@@ -48,6 +49,7 @@ class Project:
     word_layout: "WordLayout | None" = field(default=None, repr=False)
     equations: Equations = field(default_factory=Equations, repr=False)
     table_parts: dict[str, list[tuple[str, str]]] = field(default_factory=dict, repr=False)
+    formatting: "Formatting | None" = field(default=None, repr=False)
 
 
 def _check_strings(value: Any, path: Path) -> None:
@@ -274,18 +276,30 @@ def load_project(path: Path | str) -> Project:
     """Read a project directory or .lmd archive, validating metadata and all sources."""
     archived = not Path(path).is_dir()
     with open_project(path) as folder:
-        root = folder.resolve()
-        file = root / "manifest.yaml"
-        manifest = _validate(Manifest, _read(file), file)
-        if _legacy_word_import(manifest):
-            manifest.math = False
-        layout, external = _layout(root, manifest.layout, archived)
-        project = Project(manifest, layout, external)
-        _load_inputs(project, root)
-        if manifest.word_layout:
-            from ..word_layout import WordLayout
+        return _load_folder(folder.resolve(), archived=archived)
 
-            project.word_layout = WordLayout.read(root)
-            # Validate the XML package and text bindings during validate and pack too.
-            project.word_layout.render(project)
-        return project
+
+def _load_folder(root: Path, *, archived: bool) -> Project:
+    file = root / "manifest.yaml"
+    manifest = _validate(Manifest, _read(file), file)
+    if _legacy_word_import(manifest):
+        manifest.math = False
+    layout, external = _layout(root, manifest.layout, archived)
+    project = Project(manifest, layout, external)
+    _load_inputs(project, root)
+    if manifest.word_layout:
+        from ..word_layout import WordLayout
+
+        project.word_layout = WordLayout.read(root)
+        # Validate the XML package and text bindings during validate and pack too.
+        project.word_layout.render(project)
+    elif manifest.formatting:
+        from ..formatting import Formatting
+
+        file = _source(root, manifest.formatting, "", (".json",))
+        project.formatting = _validate(Formatting, _read(file), file)
+        try:
+            project.formatting.check()
+        except LmdError as exc:
+            raise LmdError(f"{file}: {exc}") from exc
+    return project

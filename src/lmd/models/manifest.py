@@ -114,12 +114,15 @@ class Manifest(Schema):
     meta: Metadata = Field(default_factory=Metadata)
     layout: Name = "./layout.yaml"
     word_layout: bool = False
+    formatting: Name | None = None
     math: bool = True
     default_page_layout: Name = "default"
     cells: list[DocumentCell]
 
     @model_validator(mode="after")
     def unique_ids(self) -> Self:
+        if self.word_layout and self.formatting:
+            raise ValueError("Нельзя одновременно использовать word_layout и formatting")
         seen = set()
         bookmarks = set()
         for cell in self.cells:

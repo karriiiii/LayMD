@@ -19,6 +19,7 @@ _FIXED = {qn("w:tab"): "\t", qn("w:br"): "\n", qn("w:cr"): "\n"}
 # XML cannot contain U+0000, so it unambiguously separates text on either side
 # of an inline equation. The marker is never written to the document.
 EQUATION = "\x00"
+BLOCK_BREAK = "\x01"
 _INLINE = qn("m:oMath")
 _INVALID = re.compile(r"[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
 _STAMP = re.compile(r"(\d{1,10}):([0-9a-f]{10})")
@@ -122,7 +123,8 @@ def patch_paragraph(element: _Element, before: str, after: str) -> bool:
     return True
 
 
-def _direct_text(paragraph: _Element, *, math: bool = False) -> Iterator[tuple[_Element, str | None]]:
+def _direct_text(paragraph: _Element, *, math: bool = False,
+                 breaks: bool = False) -> Iterator[tuple[_Element, str | None]]:
     """Match Paragraph.text, including direct hyperlink runs but never nested stories."""
     for child in paragraph:
         if math and child.tag == _INLINE:
@@ -152,6 +154,8 @@ def _direct_text(paragraph: _Element, *, math: bool = False) -> Iterator[tuple[_
                     yield item, "\t"
                 elif item.tag == qn("w:noBreakHyphen"):
                     yield item, "-"
+                elif breaks and item.tag == qn("w:br") and item.get(qn("w:type")) in ("page", "column"):
+                    yield item, BLOCK_BREAK
                 elif item.tag == qn("w:cr") or (
                     item.tag == qn("w:br") and item.get(qn("w:type"), "textWrapping") == "textWrapping"
                 ):
@@ -162,9 +166,9 @@ def _digest(text: str) -> str:
     return blake2s(text.encode(), digest_size=5).hexdigest()
 
 
-def math_text(element: _Element) -> str:
+def math_text(element: _Element, *, breaks: bool = False) -> str:
     return "".join(fixed if fixed is not None else node.text or ""
-                   for node, fixed in _direct_text(element, math=True))
+                   for node, fixed in _direct_text(element, math=True, breaks=breaks))
 
 
 def strip_paragraph(element: _Element, value: str) -> str | None:
@@ -175,10 +179,10 @@ def strip_paragraph(element: _Element, value: str) -> str | None:
     """
     if element.tag != qn("w:p"):
         return None
-    items = list(_direct_text(element, math=EQUATION in value))
+    items = list(_direct_text(element, math=EQUATION in value, breaks=BLOCK_BREAK in value))
     if "".join(fixed if fixed is not None else node.text or "" for node, fixed in items) != value:
         return None
-    stamps = ["2" if EQUATION in value else "1"]
+    stamps = ["3" if BLOCK_BREAK in value else "2" if EQUATION in value else "1"]
     for node, fixed in items:
         if fixed is None:
             text = node.text or ""
@@ -230,10 +234,12 @@ def _restore_span(stamps: list[tuple[int, str]], value: str) -> list[str]:
 def fill_paragraph(element: _Element, spec: str, value: str) -> bool:
     """Hydrate a stripped paragraph, preserving its original text-node boundaries."""
     version, *tokens = spec.split(",")
-    math = version == "2"
-    if version not in ("1", "2") or element.tag != qn("w:p"):
+    math = version in ("2", "3")
+    breaks = version == "3"
+    if version not in ("1", "2", "3") or element.tag != qn("w:p"):
         return False
-    if _INVALID.search(value.replace(EQUATION, "") if math else value):
+    visible = value.replace(EQUATION, "") if math else value
+    if _INVALID.search(visible.replace(BLOCK_BREAK, "") if breaks else visible):
         return False
     stamps = []
     for token in tokens:
@@ -248,7 +254,7 @@ def fill_paragraph(element: _Element, spec: str, value: str) -> bool:
     exact = True
     groups = [0]
     separators = []
-    for node, fixed in _direct_text(element, math=math):
+    for node, fixed in _direct_text(element, math=math, breaks=breaks):
         if fixed is not None:
             exact &= value.startswith(fixed, offset)
             offset += len(fixed)
@@ -274,17 +280,19 @@ def fill_paragraph(element: _Element, spec: str, value: str) -> bool:
     for item in _content(element):
         if math and item.tag in (_INLINE, qn("m:oMathPara")):
             continue
+        if breaks and item.tag == qn("w:br") and item.get(qn("w:type")) in ("page", "column"):
+            continue
         if item.tag not in _FIXED and item.tag != qn("w:t"):
             return False
         if item.tag == qn("w:br") and item.get(qn("w:type"), "textWrapping") != "textWrapping":
             return False
-    if re.findall(r"[\t\n\x00]", value) != separators:
+    if re.findall(r"[\t\n\x00\x01]", value) != separators:
         return False
     if not nodes:
         return patch_paragraph(element, "".join(separators), value)
     groups.append(len(nodes))
     parts = []
-    for i, text in enumerate(re.split(r"[\t\n\x00]", value)):
+    for i, text in enumerate(re.split(r"[\t\n\x00\x01]", value)):
         span = stamps[groups[i]:groups[i + 1]]
         if not span and text:
             return False

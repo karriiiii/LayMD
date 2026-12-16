@@ -17,10 +17,13 @@ from .errors import LmdError
 from .loader.resolver import Project
 from .models.layout import Schema
 from .models.manifest import ImageCell, TableCell, TextCell
-from .word_text import EQUATION, fill_paragraph, math_text, strip_paragraph
+from .word_text import BLOCK_BREAK, EQUATION, fill_paragraph, math_text, strip_paragraph
 
 _DIRECTORY = "word-layout"
-_PORTABLE = "Для изменения структуры или стилей укажите word_layout: false в manifest.yaml."
+_PORTABLE = (
+    "Для переноса оформления вызовите lmd portable на версии проекта до изменения структуры. "
+    "Для сборки только по layout.yaml укажите word_layout: false в manifest.yaml."
+)
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 _SEPARATORS = {"math_inline": EQUATION, "hardbreak": "\n", "softbreak": " "}
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -113,19 +116,26 @@ def _match(document: Document, texts: list[str]) -> list[Binding]:
         value = math_text(element) if element.xpath(".//m:oMath") else paragraph.text
         if not value:
             continue
-        # YAML uses the same newline for two table paragraphs and for a manual
-        # break in one paragraph. Reconstruct the latter using its actual runs.
-        if "\n" in value and element.xpath("ancestor::w:tc"):
-            if not value.strip("\n"):
+        # Imported text on opposite sides of a page/column break occupies two
+        # Markdown cells. Table paragraphs use separate slots for manual breaks.
+        separator = None
+        if element.xpath("ancestor::w:tc"):
+            if "\n" in value:
+                separator = "\n"
+        elif element.xpath("./w:r/w:br[@w:type='page' or @w:type='column']"):
+            value = math_text(element, breaks=True)
+            separator = BLOCK_BREAK
+        if separator:
+            if not value.strip(separator):
                 continue
             slots = []
-            for line in value.split("\n"):
+            for line in value.split(separator):
                 if line and not available[line]:
-                    raise LmdError(f"Нет соответствия для строки таблицы в абзаце Word {i+1}.")
+                    raise LmdError(f"Нет соответствия для фрагмента абзаца Word {i+1}.")
                 slots.append(available[line].popleft() if line else None)
             spec = strip_paragraph(element, value)
             if spec is None:
-                raise LmdError(f"Неподдерживаемая структура таблицы в абзаце Word {i+1}.")
+                raise LmdError(f"Неподдерживаемая структура абзаца Word {i+1}.")
             first = next(slot for slot in slots if slot is not None)
             bindings.append(Binding(paragraph=i, slot=first, lines=slots, runs=spec))
             continue
@@ -237,7 +247,8 @@ class WordLayout:
                 slots = [slot for slot in b.lines if slot is not None]
                 if not slots or slots[0] != b.slot or max(slots) >= len(values):
                     raise LmdError("Повреждена карта строк таблицы Word.")
-                value = "\n".join(values[slot] if slot is not None else "" for slot in b.lines)
+                separator = BLOCK_BREAK if b.runs.startswith("3,") else "\n"
+                value = separator.join(values[slot] if slot is not None else "" for slot in b.lines)
                 used.update(slots)
             if not fill_paragraph(paragraphs[b.paragraph], b.runs, value):
                 raise LmdError(f"Нельзя сохранить разметку абзаца Word {b.paragraph+1}. {_PORTABLE}")

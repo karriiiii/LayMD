@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import date, datetime, time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from docx import Document
 from docx.document import Document as WordDocument
@@ -19,6 +20,9 @@ from .markdown_block import render_text
 from .oxml_utils import clear_template_dates
 from .sections import configure_section
 from .table_block import render_table
+
+if TYPE_CHECKING:
+    from ..formatting import RenderTrace
 
 
 def _page_break(ctx: RenderContext, cell: PageBreakCell) -> None:
@@ -73,7 +77,7 @@ def _metadata(document: WordDocument, project: Project) -> None:
             props.comments = manifest.meta.description or manifest.meta.date
 
 
-def _render_portable(project: Project) -> WordDocument:
+def _render_portable(project: Project, trace: "RenderTrace | None" = None) -> WordDocument:
     document = Document()
     manifest = project.manifest
     # A first-cell override configures the initial section without an empty lead page.
@@ -83,6 +87,13 @@ def _render_portable(project: Project) -> WordDocument:
     ctx = RenderContext(document, project, pages[active])
     ctx.install_styles()
     configure_section(document.sections[0], ctx.page, ctx.styles["body"])
+    if project.formatting:
+        from ..formatting import RenderTrace
+
+        trace = RenderTrace()
+    if trace is not None:
+        trace.start(active, ctx.styles)
+    body = document.element.body
     for index, cell in enumerate(cells):
         changed = cell.page_layout is not None and cell.page_layout != active
         if changed:
@@ -90,6 +101,8 @@ def _render_portable(project: Project) -> WordDocument:
             ctx.page = pages[active]
             ctx.column = 0
             configure_section(document.add_section(), ctx.page, ctx.styles["body"])
+            if trace is not None:
+                trace.section(active, body.sectPr.getprevious())
         if cell.type == "page_break" and cell.kind == "page":
             # A next-page section break already performs the requested page break.
             following = cells[index + 1].page_layout if index + 1 < len(cells) else None
@@ -98,7 +111,14 @@ def _render_portable(project: Project) -> WordDocument:
                 continue
             if following and following != active and pages[following].start_type in page_starts:
                 continue
+        if trace is not None:
+            previous = body.sectPr.getprevious()
         RENDERERS[cell.type](ctx, cell)
+        if trace is not None:
+            first = body[0] if previous is None else previous.getnext()
+            trace.record(cell.id, first, body.sectPr)
+    if project.formatting and trace is not None:
+        project.formatting.apply(document, project, trace)
     return document
 
 
