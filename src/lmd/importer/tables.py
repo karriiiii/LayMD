@@ -1,6 +1,7 @@
 """Read the physical Word table grid without duplicating merged cells."""
 
 from docx.oxml.ns import qn
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.shared import Twips
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
@@ -9,6 +10,11 @@ from ..models.table import MAX_COLUMNS, TableData, TableEntry
 from .styles import Styles
 
 _ALIGN = {"start": "left", "left": "left", "center": "center", "end": "right", "right": "right"}
+_HEIGHT_RULES = {
+    WD_ROW_HEIGHT_RULE.AUTO: "auto",
+    WD_ROW_HEIGHT_RULE.AT_LEAST: "at_least",
+    WD_ROW_HEIGHT_RULE.EXACTLY: "exact",
+}
 _EDGES = {qn(f"w:{name}"): edge for name, edge in (
     ("top", "top"), ("left", "left"), ("start", "left"),
     ("bottom", "bottom"), ("right", "right"), ("end", "right"),
@@ -149,10 +155,14 @@ def read_table(
     if not table.rows or not 1 <= count <= MAX_COLUMNS:
         raise ValueError("Таблица пуста или число её столбцов не поддерживается Word")
     rows = []
+    heights = []
+    rules = []
     header_count = 0
     repeat = False
     previous = {}
     for i, row in enumerate(table.rows):
+        heights.append(row.height.pt if row.height is not None else None)
+        rules.append(_HEIGHT_RULES.get(row.height_rule))
         flags = row._tr.xpath("./w:trPr/w:tblHeader")
         repeated = bool(flags) and flags[0].get(qn("w:val")) not in ("0", "false", "off")
         before = row._tr.xpath("./w:trPr/w:gridBefore/@w:val")
@@ -211,6 +221,8 @@ def read_table(
     return TableData(
         headers=rows[:header_count],
         rows=rows[header_count:],
+        row_heights_pt=heights if any(value is not None for value in heights) else None,
+        row_height_rules=rules if any(rules) else None,
         align=_ALIGN.get(align, "left"),
         **_grid_properties(table, warnings),
         **_widths(table, count, warnings),

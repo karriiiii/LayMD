@@ -68,12 +68,15 @@ def import_docx_command(
     source: Annotated[Path, typer.Argument(help="Исходный документ Word (.docx)")],
     destination: Destination = None,
     output: OutputOption = None,
+    preserve_word: Annotated[bool, typer.Option(
+        "--preserve-word", help="Сохранить точную разметку Word для сборки с исходной структурой."
+    )] = False,
 ) -> None:
     """Импортировать DOCX в папку проекта или архив .lmd рядом с исходником."""
     with _diagnostics():
         notes: list[str] = []
         target = _output(destination, output, source.with_suffix(".lmd"))
-        result = import_docx(source, target, warnings=notes)
+        result = import_docx(source, target, warnings=notes, preserve_word=preserve_word)
         for note in notes:
             errors.print(f"Предупреждение: {note}", style="yellow")
         console.print(f"Проект сохранён в {result}")

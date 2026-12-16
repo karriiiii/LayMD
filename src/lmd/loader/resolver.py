@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from struct import error as StructError
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import yaml
 from docx.image.exceptions import (
@@ -24,6 +24,9 @@ from ..models.table import TableData
 from .archive import open_project
 from .markdown import parse_markdown
 
+if TYPE_CHECKING:
+    from ..word_layout import WordLayout
+
 Model = TypeVar("Model", bound=BaseModel)
 _PRESET = Path(__file__).resolve().parents[1] / "presets" / "gost_basic.yaml"
 _PRESETS = {"gost", "gost_basic", "presets/gost.yaml", "presets/gost_basic.yaml"}
@@ -41,6 +44,7 @@ class Project:
     markdown: dict[str, SyntaxTreeNode] = field(default_factory=dict, repr=False)
     tables: dict[str, TableData] = field(default_factory=dict)
     images: dict[str, bytes] = field(default_factory=dict, repr=False)
+    word_layout: "WordLayout | None" = field(default=None, repr=False)
 
 
 def _check_strings(value: Any, path: Path) -> None:
@@ -230,4 +234,10 @@ def load_project(path: Path | str) -> Project:
         layout, external = _layout(root, manifest.layout, archived)
         project = Project(manifest, layout, external)
         _load_inputs(project, root)
+        if manifest.word_layout:
+            from ..word_layout import WordLayout
+
+            project.word_layout = WordLayout.read(root)
+            # Validate the XML package and text bindings during validate and pack too.
+            project.word_layout.render(project)
         return project

@@ -70,7 +70,7 @@ def _save_cell(root: Path, index: int, block: dict) -> dict:
     return {"id": name, **{k: v for k, v in block.items() if v is not None}}
 
 
-def _write_project(document: WordDocument, root: Path) -> list[str]:
+def _write_project(document: WordDocument, root: Path, preserve_word: bool = False) -> list[str]:
     (root / "cells").mkdir()
     (root / "assets").mkdir()
     warnings: list[str] = []
@@ -98,22 +98,32 @@ def _write_project(document: WordDocument, root: Path) -> list[str]:
             cells.append(_save_cell(root, start + 1, {"type": "text", "content": ""}))
         if index:
             cells[start]["page_layout"] = name
-    _write_yaml(root / "manifest.yaml", {
+    manifest = {
         "schema_version": 1, "meta": _metadata(document, warnings), "layout": "./layout.yaml",
         "default_page_layout": "default", "cells": cells,
-    })
+    }
+    _write_yaml(root / "manifest.yaml", manifest)
     _write_yaml(root / "layout.yaml", {
         "schema_version": 1, "page_layouts": pages, "block_rules": styles.export(),
         **({"numbering": numbering.definitions} if numbering.definitions else {}),
     })
     warnings = list(dict.fromkeys(warnings))
+    if preserve_word:
+        from ..word_layout import WordLayout
+        WordLayout.capture(document, load_project(root)).write(root)
+        manifest["word_layout"] = True
+        _write_yaml(root / "manifest.yaml", manifest)
+        if warnings:
+            warnings = ["Следующие ограничения относятся к переносимому режиму (word_layout: false).",
+                        *warnings]
     if warnings:
         (root / "import-warnings.txt").write_text("\n".join(warnings) + "\n", encoding="utf-8")
     return warnings
 
 
 def import_docx(
-    source: str | Path, destination: str | Path | None = None, *, warnings: list[str] | None = None
+    source: str | Path, destination: str | Path | None = None, *,
+    warnings: list[str] | None = None, preserve_word: bool = False,
 ) -> Path:
     """Write a validated project folder or .lmd archive. Existing work is preserved."""
     source = Path(source)
@@ -129,11 +139,11 @@ def import_docx(
                 raise LmdError(f"Архив уже существует: {target}. Укажите другое имя.")
             with TemporaryDirectory(prefix="lmd-import-") as folder:
                 root = Path(folder)
-                notes = _write_project(document, root)
+                notes = _write_project(document, root, preserve_word)
                 pack(root, target)  # Also validates every reference before publication.
         else:
             with project_directory(target) as root:
-                notes = _write_project(document, root)
+                notes = _write_project(document, root, preserve_word)
                 load_project(root)
     except LmdError:
         raise

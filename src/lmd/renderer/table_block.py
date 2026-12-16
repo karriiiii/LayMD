@@ -2,9 +2,9 @@
 
 from itertools import accumulate, pairwise
 
-from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
 from docx.oxml.ns import qn
-from docx.shared import Cm, Emu, Twips
+from docx.shared import Cm, Emu, Pt, Twips
 from docx.table import _Cell
 
 from ..models.manifest import TableCell
@@ -17,6 +17,12 @@ from .oxml_utils import (
     set_table_indent,
     shade_cell,
 )
+
+_HEIGHT_RULES = {
+    "auto": WD_ROW_HEIGHT_RULE.AUTO,
+    "at_least": WD_ROW_HEIGHT_RULE.AT_LEAST,
+    "exact": WD_ROW_HEIGHT_RULE.EXACTLY,
+}
 
 
 def create_table_grid(
@@ -60,6 +66,10 @@ def create_table_grid(
     # Set tcW before merging. python-docx sums the widths of the merged cells.
     grid = []
     for i, row in enumerate(table.rows):
+        if data and data.row_heights_pt and data.row_heights_pt[i] is not None:
+            row.height = Pt(data.row_heights_pt[i])
+        if data and data.row_height_rules and data.row_height_rules[i] is not None:
+            row.height_rule = _HEIGHT_RULES[data.row_height_rules[i]]
         if i < header_count and repeat:
             repeat_header(row)
         grid.append(row.cells)

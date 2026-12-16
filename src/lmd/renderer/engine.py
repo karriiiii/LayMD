@@ -42,7 +42,17 @@ RENDERERS: dict[str, Callable] = {
 
 def render(project: Project) -> WordDocument:
     """Create an editable python-docx document without writing it to disk."""
-    document = Document()
+    if project.manifest.word_layout:
+        if project.word_layout is None:
+            raise LmdError("Для word_layout нужен импорт с --preserve-word")
+        document = project.word_layout.render(project)
+    else:
+        document = _render_portable(project)
+    _metadata(document, project)
+    return document
+
+
+def _metadata(document: WordDocument, project: Project) -> None:
     manifest = project.manifest
     props = document.core_properties
     clear_template_dates(props)
@@ -60,6 +70,10 @@ def render(project: Project) -> WordDocument:
         except ValueError:
             props.comments = manifest.meta.description or manifest.meta.date
 
+
+def _render_portable(project: Project) -> WordDocument:
+    document = Document()
+    manifest = project.manifest
     # A first-cell override configures the initial section without an empty lead page.
     cells = manifest.cells
     active = (cells[0].page_layout if cells else None) or manifest.default_page_layout

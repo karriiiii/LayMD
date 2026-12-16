@@ -21,6 +21,8 @@ VerticalAlignment = Literal["top", "center", "bottom"]
 Percent = Annotated[float, Field(gt=0, le=100)]
 Color = Annotated[str, Field(pattern=r"^(auto|#?[a-fA-F0-9]{6})$")]
 Border = Literal["top", "left", "bottom", "right"]
+RowHeight = Annotated[float, Field(ge=0)]
+HeightRule = Literal["auto", "at_least", "exact"]
 MAX_COLUMNS = 63  # Word limit for a single table.
 
 
@@ -59,6 +61,8 @@ class TableData(BaseModel):
     width_cm: float | None = Field(default=None, gt=0)
     width_percent: Percent | None = None
     col_widths_percent: list[Percent] | None = None
+    row_heights_pt: list[RowHeight | None] | None = None
+    row_height_rules: list[HeightRule | None] | None = None
     col_aligns: list[Alignment] | None = Field(
         default=None, validation_alias=AliasChoices("col_aligns", "column_alignments")
     )
@@ -80,6 +84,11 @@ class TableData(BaseModel):
             raise ValueError("Укажите хотя бы одну строку в rows или headers")
         if self.width_cm is not None and self.width_percent is not None:
             raise ValueError("Выберите width_cm или width_percent")
+        height = len(self.headers) + len(self.rows)
+        if self.row_heights_pt is not None and len(self.row_heights_pt) != height:
+            raise ValueError(f"row_heights_pt должен содержать {height} значений с учётом шапки")
+        if self.row_height_rules is not None and len(self.row_height_rules) != height:
+            raise ValueError(f"row_height_rules должен содержать {height} значений с учётом шапки")
         count = self.column_count
         if not 1 <= count <= MAX_COLUMNS:
             raise ValueError(f"Таблица Word должна содержать от 1 до {MAX_COLUMNS} столбцов")

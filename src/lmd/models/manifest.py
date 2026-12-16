@@ -98,6 +98,7 @@ class Manifest(Schema):
     schema_version: Version
     meta: Metadata = Field(default_factory=Metadata)
     layout: Name = "./layout.yaml"
+    word_layout: bool = False
     default_page_layout: Name = "default"
     cells: list[DocumentCell]
 
