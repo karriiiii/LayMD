@@ -91,12 +91,18 @@ def _render_portable(project: Project) -> WordDocument:
             configure_section(document.add_section(), ctx.page, ctx.styles["body"])
         if cell.type == "page_break" and cell.kind == "page":
             # A next-page section break already performs the requested page break.
-            following = cells[index + 1].page_layout if index + 1 < len(cells) else None
+            next_cell = cells[index + 1] if index + 1 < len(cells) else None
             page_starts = {"new_page", "even_page", "odd_page"}
             if changed and ctx.page.start_type in page_starts:
                 continue
-            if following and following != active and pages[following].start_type in page_starts:
-                continue
+            if next_cell is not None:
+                next_changed = (
+                    (next_cell.page_layout is not None and next_cell.page_layout != active)
+                    or next_cell.new_section
+                )
+                next_layout = next_cell.page_layout or active
+                if next_changed and pages[next_layout].start_type in page_starts:
+                    continue
         RENDERERS[cell.type](ctx, cell)
     return document
 

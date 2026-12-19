@@ -1,5 +1,6 @@
 """Read the physical Word table grid without duplicating merged cells."""
 
+import re
 from pathlib import Path
 
 from docx.oxml.ns import qn
@@ -22,6 +23,18 @@ _EDGES = {qn(f"w:{name}"): edge for name, edge in (
     ("top", "top"), ("left", "left"), ("start", "left"),
     ("bottom", "bottom"), ("right", "right"), ("end", "right"),
 )}
+_HEX_COLOR = re.compile(r"^[a-fA-F0-9]{6}$")
+
+
+def _valid_color(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    if raw == "auto":
+        return "auto"
+    cleaned = raw.lstrip("#")
+    if _HEX_COLOR.fullmatch(cleaned):
+        return cleaned.upper()
+    return None
 
 
 def _warn(warnings: list[str], message: str) -> None:
@@ -66,8 +79,11 @@ def _grid_properties(table: Table, warnings: list[str]) -> dict:
     for source in sources:
         values = source.xpath('./w:tblPr/w:tblInd[@w:type="dxa"]/@w:w')
         if values:
-            settings["indent_cm"] = round(Twips(int(values[0])).cm, 5)
-            break
+            try:
+                settings["indent_cm"] = round(Twips(int(values[0])).cm, 5)
+                break
+            except ValueError:
+                continue
     for source in sources:
         borders = source.xpath("./w:tblPr/w:tblBorders/*")
         if not borders:
@@ -75,8 +91,12 @@ def _grid_properties(table: Table, warnings: list[str]) -> dict:
         visible = [b for b in borders if b.get(qn("w:val")) not in ("none", "nil")]
         if visible:
             first = visible[0]
-            settings["border_width_pt"] = min(12, int(first.get(qn("w:sz"), "4")) / 8)
-            settings["border_color_hex"] = first.get(qn("w:color"), "auto")
+            try:
+                sz = int(first.get(qn("w:sz"), "4"))
+            except ValueError:
+                sz = 4
+            settings["border_width_pt"] = min(12, sz / 8)
+            settings["border_color_hex"] = _valid_color(first.get(qn("w:color"))) or "auto"
             keys = (qn("w:val"), qn("w:sz"), qn("w:color"))
             if (first.get(qn("w:val")) != "single" or
                     len({tuple(edge.get(k) for k in keys) for edge in borders}) > 1):
@@ -107,7 +127,7 @@ def _entry(cell: _Cell, warnings: list[str], styles: Styles | None, root: Path |
         align="justify" if align == "both" else _ALIGN.get(align),
         vertical_align=(vertical.name.lower() if vertical is not None and vertical.name != "BOTH"
                         else "top"),
-        background_hex=fill[0] if fill else None,
+        background_hex=_valid_color(fill[0]) if fill else None,
     )
     runs = [run for paragraph in paragraphs for run in paragraph.runs if run.text.strip()]
     for name in ("bold", "italic", "underline"):
@@ -120,7 +140,13 @@ def _entry(cell: _Cell, warnings: list[str], styles: Styles | None, root: Path |
 
 
 def _widths(table: Table, count: int, warnings: list[str]) -> dict:
-    widths = [int(w) for w in table._tbl.xpath("./w:tblGrid/w:gridCol/@w:w")]
+    widths = []
+    for w in table._tbl.xpath("./w:tblGrid/w:gridCol/@w:w"):
+        try:
+            widths.append(int(w))
+        except ValueError:
+            widths = []
+            break
     if len(widths) != count or min(widths) <= 0 or len(set(widths)) == 1:
         # python-docx can set individual tcW values while leaving an equal-width grid.
         for row in table.rows:
@@ -142,13 +168,16 @@ def _widths(table: Table, count: int, warnings: list[str]) -> dict:
         preferred = preferred_nodes[0]
         kind = preferred.get(qn("w:type"))
         raw = preferred.get(qn("w:w"), "0")
-        if kind == "pct":
-            percent = float(raw[:-1]) if raw.endswith("%") else float(raw) / 50
-            if percent > 0:
-                result.pop("width_cm", None)
-                result["width_percent"] = min(100.0, percent)
-        elif kind == "dxa" and int(raw) > 0:
-            result["width_cm"] = round(Twips(int(raw)).cm, 5)
+        try:
+            if kind == "pct":
+                percent = float(raw[:-1]) if raw.endswith("%") else float(raw) / 50
+                if percent > 0:
+                    result.pop("width_cm", None)
+                    result["width_percent"] = min(100.0, percent)
+            elif kind == "dxa" and int(raw) > 0:
+                result["width_cm"] = round(Twips(int(raw)).cm, 5)
+        except ValueError:
+            pass
     return result
 
 

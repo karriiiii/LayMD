@@ -361,3 +361,22 @@ def test_duplicate_page_layouts_are_deduplicated_with_new_section(tmp_path):
     rebuilt = Document(lmd.build(proj, tmp_path / "rebuilt.docx"))
     assert len(rebuilt.sections) == 3
     assert rebuilt.sections[2].orientation == WD_ORIENT.LANDSCAPE
+
+
+def test_page_break_before_new_section_is_suppressed(tmp_path):
+    proj = tmp_path / "ns_pb"
+    (proj / "cells").mkdir(parents=True)
+    (proj / "layout.yaml").write_text(
+        "schema_version: 1\npage_layouts:\n  default:\n    start_type: new_page\n",
+        encoding="utf-8",
+    )
+    (proj / "manifest.yaml").write_text(
+        "schema_version: 1\nlayout: ./layout.yaml\ndefault_page_layout: default\ncells:\n"
+        "  - {id: a, type: text, content: Page 1}\n"
+        "  - {id: pb, type: page_break}\n"
+        "  - {id: b, type: text, new_section: true, content: Page 2}\n",
+        encoding="utf-8",
+    )
+    out = Document(lmd.build(proj, tmp_path / "out.docx"))
+    assert len(out.sections) == 2
+    assert not out.element.body.xpath(".//w:br[@w:type='page']")

@@ -220,13 +220,11 @@ class Styles:
                 if abs(settings["character_spacing_pt"]) <= 0.15:
                     settings["character_spacing_pt"] = 0.0
             if settings.get("tab_stops"):
-                # Drop decorative micro tab stops unless they have visible leaders (e.g., TOC dots).
-                kept = [
-                    {**t, "position_cm": round(t["position_cm"] * 4) / 4}
-                    for t in settings["tab_stops"]
-                    if t.get("leader", "spaces") != "spaces"
-                ]
-                settings["tab_stops"] = kept
+                dedup: dict[float, dict] = {}
+                for t in settings["tab_stops"]:
+                    pos = round(t["position_cm"] * 4) / 4
+                    dedup[pos] = {**t, "position_cm": pos}
+                settings["tab_stops"] = [dedup[k] for k in sorted(dedup)]
         # Fill defaults before comparison. An explicit zero can cancel inherited formatting.
         rule = BlockRule.model_validate(settings)
         settings = rule.model_dump()

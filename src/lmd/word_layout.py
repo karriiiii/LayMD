@@ -82,6 +82,8 @@ class LayoutIndex(Schema):
     roles: dict[str, Digest] = Field(default_factory=dict)
     sections: list[SectionSnap] = Field(default_factory=list)
     captions_hash: Digest | None = None
+    media_cells: dict[str, list[str]] = Field(default_factory=dict)
+    image_hashes: dict[str, Digest] = Field(default_factory=dict)
 
 
 def _hash_json(obj) -> str:
@@ -175,6 +177,7 @@ def _cell_payload(
         if cell.caption:
             roles.add("caption")
             captions[kind] += 1
+            struct.append(getattr(project.layout.captions, kind).position)
             if include_layout_caption:
                 template = getattr(project.layout.captions, kind).template
                 add(template.format(index=captions[kind], title=cell.caption))
@@ -198,8 +201,13 @@ def _cell_payload(
                             if any(k != "text" for k, _ in parts):
                                 struct.append([k for k, _ in parts])
                             eq_count += sum(1 for k, _ in parts if k in ("math_inline", "math_block"))
+                            has_text_or_inline = any(
+                                (k == "text" and val.strip()) or k == "math_inline" for k, val in parts
+                            )
                             text = "".join(
-                                val if k == "text" else EQUATION if k == "math_inline" else ""
+                                val if k == "text"
+                                else EQUATION if (k == "math_inline" or (k == "math_block" and has_text_or_inline))
+                                else ""
                                 for k, val in parts
                             )
                         for line in text.split("\n"):
@@ -356,6 +364,56 @@ def _update_image_aspects(document: Document, media: dict[str, str], images: dic
                     sp.set("cy", str(new_cy))
 
 
+def _resolve_media_plan(
+    index: LayoutIndex, images: dict[str, bytes],
+) -> tuple[dict[str, str], set[str], set[str], bool]:
+    """Resolve shared media parts across aliased ImageCells.
+
+    Returns (effective_media, diverged_cells, format_mismatched_cells, fast_ok).
+    """
+    effective_media: dict[str, str] = {}
+    diverged: set[str] = set()
+    format_mismatched: set[str] = set()
+    fast_ok = True
+    for partname, fallback_key in index.media.items():
+        owners = index.media_cells.get(partname) or [fallback_key]
+        expected_sig = b"\x89PNG\r\n\x1a\n" if partname.lower().endswith(".png") else b"\xff\xd8\xff"
+        valid: list[str] = []
+        for cid in owners:
+            if cid not in images:
+                continue
+            if images[cid].startswith(expected_sig):
+                valid.append(cid)
+            else:
+                format_mismatched.add(cid)
+        same_all = len(valid) == len(owners) and len({images[cid] for cid in valid}) == 1
+        if not same_all:
+            fast_ok = False
+        chosen = fallback_key
+        for cid in valid:
+            if sha256(images[cid]).hexdigest() == index.image_hashes.get(cid):
+                chosen = cid
+                break
+        else:
+            if valid:
+                chosen = valid[0]
+        effective_media[partname] = chosen
+        for cid in owners:
+            if cid not in images:
+                continue
+            if cid not in valid or (chosen in images and images[cid] != images[chosen]):
+                diverged.add(cid)
+    return effective_media, diverged, format_mismatched, fast_ok
+
+
+def _is_skipped_sect_p(node: etree._Element) -> bool:
+    return (
+        node.tag == qn("w:p")
+        and bool(node.xpath("./w:pPr/w:sectPr"))
+        and not node.xpath(".//w:t | .//m:oMath | .//w:br | .//w:drawing | .//w:tab | .//w:bookmarkStart")
+    )
+
+
 def _deduplicate_docpr_ids(body: etree._Element) -> None:
     seen: set[int] = set()
     next_id = 1
@@ -485,25 +543,57 @@ def _build_groups(
     # Assign remaining unmapped cells (empty TextCell / PageBreakCell) monotonically
     assigned_cells = {ci for owners in node_cells.values() for ci in owners}
     unmapped_nodes = [ni for ni in range(len(body_nodes)) if ni not in node_cells]
-    empty_nodes = deque(
+    empty_nodes = [
         ni for ni in unmapped_nodes
         if body_nodes[ni].tag == qn("w:p")
-        and not body_nodes[ni].xpath(".//w:t | .//m:oMath | .//w:drawing | .//w:br[@w:type='page' or @w:type='column']")
-    )
-    break_nodes = deque(
-        ni for ni in range(len(body_nodes))
-        if body_nodes[ni].tag == qn("w:p")
-        and body_nodes[ni].xpath(".//w:br[@w:type='page' or @w:type='column']")
-    )
+        and not _is_skipped_sect_p(body_nodes[ni])
+        and not body_nodes[ni].xpath(
+            ".//w:t | .//m:oMath | .//a:blip | .//w:br[@w:type='page' or @w:type='column']"
+        )
+    ]
+    break_nodes: list[int] = []
+    for ni, node in enumerate(body_nodes):
+        if node.tag == qn("w:p"):
+            cnt = len(node.xpath(
+                ".//w:br[(@w:type='page' or @w:type='column') and not(ancestor::w:tc or ancestor::w:txbxContent)]"
+            ))
+            break_nodes.extend([ni] * cnt)
+
+    cell_node_bounds: dict[int, tuple[int, int]] = {}
+    for ni, owners in node_cells.items():
+        for ci in owners:
+            lo, hi = cell_node_bounds.get(ci, (ni, ni))
+            cell_node_bounds[ci] = (min(lo, ni), max(hi, ni))
+
+    used_empty: set[int] = set()
+    used_break_slots: set[int] = set()
     for ci, cell in enumerate(cells):
         if ci in assigned_cells:
             continue
-        if isinstance(cell, PageBreakCell) and break_nodes:
-            node_cells[break_nodes.popleft()].add(ci)
-            assigned_cells.add(ci)
-        elif isinstance(cell, TextCell) and cell.content == "" and empty_nodes:
-            node_cells[empty_nodes.popleft()].add(ci)
-            assigned_cells.add(ci)
+        lo = max((cell_node_bounds[k][1] for k in cell_node_bounds if k < ci), default=-1)
+        hi = min((cell_node_bounds[k][0] for k in cell_node_bounds if k > ci), default=len(body_nodes))
+        if isinstance(cell, PageBreakCell):
+            picked = None
+            for slot_i, ni in enumerate(break_nodes):
+                if slot_i not in used_break_slots and lo <= ni <= hi:
+                    picked = (slot_i, ni)
+                    break
+            if picked is not None:
+                used_break_slots.add(picked[0])
+                node_cells[picked[1]].add(ci)
+                assigned_cells.add(ci)
+                cell_node_bounds[ci] = (picked[1], picked[1])
+        elif isinstance(cell, TextCell) and cell.content == "":
+            picked_ni = None
+            for ni in empty_nodes:
+                if ni not in used_empty and lo < ni < hi:
+                    picked_ni = ni
+                    break
+            if picked_ni is not None:
+                used_empty.add(picked_ni)
+                node_cells[picked_ni].add(ci)
+                assigned_cells.add(ci)
+                cell_node_bounds[ci] = (picked_ni, picked_ni)
 
     # Bail out cleanly to empty groups (exact fast-path only) if any cell could not be mapped
     if len(assigned_cells) != len(cells):
@@ -530,7 +620,6 @@ def _build_groups(
                     changed = True
 
     # Build final ordered groups (ensure node lists are also disjoint across groups)
-    groups_by_root: dict[int, tuple[set[int], set[int]]] = {}
     for ni, owners in node_cells.items():
         roots = {find(ci) for ci in owners}
         root = min(roots)
@@ -543,6 +632,31 @@ def _build_groups(
         final_cells[find(ci)].append(ci)
     for ni, owners in sorted(node_cells.items()):
         final_nodes[find(min(owners))].append(ni)
+
+    # Preserve any remaining unmapped non-skipped body nodes (e.g., decorative/empty paragraphs)
+    # by attaching them to the nearest group in the same section before computing local bindings.
+    node_section: list[int] = []
+    sec_idx = 0
+    for node in body_nodes:
+        node_section.append(sec_idx)
+        if node.tag == qn("w:p") and node.xpath("./w:pPr/w:sectPr"):
+            sec_idx += 1
+    mapped_all = {ni for nlist in final_nodes.values() for ni in nlist}
+    ordered_roots = sorted(final_cells, key=lambda r: final_cells[r][0])
+    group_range = {r: (min(final_nodes[r]), max(final_nodes[r])) for r in ordered_roots if final_nodes[r]}
+    group_sec = {r: node_section[group_range[r][0]] for r in group_range}
+    for ni, node in enumerate(body_nodes):
+        if ni in mapped_all or _is_skipped_sect_p(node):
+            continue
+        sec = node_section[ni]
+        same_sec = [r for r in ordered_roots if r in group_sec and group_sec[r] == sec]
+        if not same_sec:
+            continue
+        preceding = [r for r in same_sec if group_range[r][0] <= ni]
+        target_root = preceding[-1] if preceding else same_sec[0]
+        final_nodes[target_root].append(ni)
+        lo_n, hi_n = group_range[target_root]
+        group_range[target_root] = (min(lo_n, ni), max(hi_n, ni))
 
     # Verify strict 1:1 non-overlap and contiguous node order
     used_nodes: set[int] = set()
@@ -636,6 +750,15 @@ class WordLayout:
         equations = _bind_equations(document, project)
         bindings = _match(document, texts)
         parts, media = split_parts(document, project.images)
+        image_hashes = {cid: sha256(data).hexdigest() for cid, data in project.images.items()}
+        by_sha: dict[str, list[str]] = defaultdict(list)
+        for cid, digest_hex in image_hashes.items():
+            by_sha[digest_hex].append(cid)
+        media_cells = {
+            partname: list(by_sha[image_hashes[primary_key]])
+            for partname, primary_key in media.items()
+            if primary_key in image_hashes
+        }
         groups = _build_groups(document, project, bindings, equations, media)
         roles = _role_hashes(project)
         plan = _section_plan(project)
@@ -655,6 +778,8 @@ class WordLayout:
             roles=roles,
             sections=sections,
             captions_hash=_captions_hash(project),
+            media_cells=media_cells,
+            image_hashes=image_hashes,
             parts={name: sha256(data).hexdigest() for name, data in parts.items()},
         )
         return cls(index, parts)
@@ -692,9 +817,11 @@ class WordLayout:
             raise LmdError("Не удалось прочитать индекс разметки Word.") from exc
         return cls(index, parts)
 
-    def _can_use_fast_path(self, project: Project, digest: str) -> bool:
+    def _can_use_fast_path(self, project: Project, digest: str, *, media_fast_ok: bool = True) -> bool:
         if self.index.version < 3:
             return digest == self.index.structure
+        if not media_fast_ok:
+            return False
         if digest != self.index.structure:
             return False
         if self.index.captions_hash is not None and self.index.captions_hash != _captions_hash(project):
@@ -710,7 +837,20 @@ class WordLayout:
         from .word_parts import validate_parts
 
         is_v3 = self.index.version >= 3
-        validate_parts(self.parts, self.index.media, project.images, allow_missing_media=is_v3)
+        allow_hybrid = is_v3 and bool(self.index.groups)
+        if is_v3:
+            effective_media, _, format_mismatched, media_fast_ok = _resolve_media_plan(
+                self.index, project.images
+            )
+            check_images = (
+                {k: v for k, v in project.images.items() if k not in format_mismatched}
+                if allow_hybrid
+                else project.images
+            )
+            validate_parts(self.parts, effective_media, check_images, allow_missing_media=allow_hybrid)
+        else:
+            media_fast_ok = True
+            validate_parts(self.parts, self.index.media, project.images, allow_missing_media=False)
 
         # Validate binding stamps and strict monotonic indices upfront
         previous = -1
@@ -739,7 +879,7 @@ class WordLayout:
             return
 
         values, digest = _content_v3_global(project)
-        if self._can_use_fast_path(project, digest):
+        if self._can_use_fast_path(project, digest, media_fast_ok=media_fast_ok):
             for b in self.index.bindings:
                 if b.slot >= len(values) or (b.lines and max((s for s in b.lines if s is not None), default=0) >= len(values)):
                     raise LmdError("Повреждена карта абзацев Word.")
@@ -770,16 +910,31 @@ class WordLayout:
         return document
 
     def _render_hybrid(self, project: Project) -> Document:
+        from docx.oxml import OxmlElement
+        from docx.section import Section
+
         from .renderer.context import RenderContext
         from .renderer.engine import RENDERERS
         from .renderer.sections import configure_section
         from .word_parts import join_parts
 
-        document = join_parts(self.parts, self.index.media, project.images, allow_missing_media=True)
-        _update_image_aspects(document, self.index.media, project.images)
+        effective_media, diverged_cells, format_mismatched, _ = _resolve_media_plan(
+            self.index, project.images
+        )
+        join_images = {k: v for k, v in project.images.items() if k not in format_mismatched}
+        document = join_parts(self.parts, effective_media, join_images, allow_missing_media=True)
+        _update_image_aspects(document, effective_media, join_images)
         body = document.element.body
         if any(n.text for n in body.iter(qn("w:t"))):
             raise LmdError("Обнаружен текст в пустой разметке Word.")
+
+        cells = project.manifest.cells
+        pages = project.layout.page_layouts
+        active = (cells[0].page_layout if cells else None) or project.manifest.default_page_layout
+        # Initialize RenderContext BEFORE detaching orig_nodes so next_bookmark
+        # accounts for every w:bookmarkStart/@w:id already in preserved Word XML.
+        ctx = RenderContext(document, project, pages[active])
+        ctx.install_styles()
 
         # Extract all original section properties (intermediate + trailing) and detach body nodes.
         trailing_sect = body.find(qn("w:sectPr"))
@@ -820,45 +975,50 @@ class WordLayout:
             cell_eq_sources[cell.id] = project.equations.order[eq_cursor : eq_cursor + eq_cnt]
             eq_cursor += eq_cnt
 
-        cells = project.manifest.cells
-        pages = project.layout.page_layouts
-        active = (cells[0].page_layout if cells else None) or project.manifest.default_page_layout
-        ctx = RenderContext(document, project, pages[active])
-        ctx.install_styles()
-
         def apply_section_break(sec_name: str, is_final: bool) -> None:
             key = (sec_name, _page_layout_hash(project, sec_name))
             saved_queue = snap_by_key.get(key)
+            reused = bool(saved_queue)
+            # For new/modified sections emit a clean w:sectPr with NO copied
+            # headerReference/footerReference so configure_section never mutates shared headers.
+            new_sect = deepcopy(saved_queue.popleft()) if reused else OxmlElement("w:sectPr")
+            anchor = body.find(qn("w:sectPr"))
             if is_final:
-                if trailing_sect is None:
+                if anchor is None:
                     return
-                if saved_queue:
-                    new_sect = deepcopy(saved_queue.popleft())
-                    body.replace(trailing_sect, new_sect)
-                else:
+                body.replace(anchor, new_sect)
+                if not reused:
                     configure_section(document.sections[-1], pages[sec_name], ctx.styles["body"])
                 return
-            if saved_queue:
-                sep_p = etree.Element(qn("w:p"))
-                ppr = etree.SubElement(sep_p, qn("w:pPr"))
-                ppr.append(deepcopy(saved_queue.popleft()))
-                body.find(qn("w:sectPr")).addprevious(sep_p)
+            prev = anchor.getprevious() if anchor is not None else None
+            if (
+                prev is not None
+                and prev.tag == qn("w:p")
+                and prev.find(f"{qn('w:pPr')}/{qn('w:sectPr')}") is None
+            ):
+                ppr = prev.find(qn("w:pPr"))
+                if ppr is None:
+                    ppr = OxmlElement("w:pPr")
+                    prev.insert(0, ppr)
+                ppr.insert_element_before(new_sect, "w:pPrChange")
             else:
-                # Emit a fresh section break configured with pages[sec_name]
-                sep_p = etree.Element(qn("w:p"))
-                ppr = etree.SubElement(sep_p, qn("w:pPr"))
-                ppr.append(deepcopy(body.find(qn("w:sectPr"))))
-                body.find(qn("w:sectPr")).addprevious(sep_p)
-                from docx.section import Section
-                configure_section(Section(ppr.find(qn("w:sectPr")), document.part), pages[sec_name], ctx.styles["body"])
+                sep_p = OxmlElement("w:p")
+                ppr = OxmlElement("w:pPr")
+                ppr.append(new_sect)
+                sep_p.append(ppr)
+                anchor.addprevious(sep_p)
+            if not reused:
+                configure_section(Section(new_sect, document.part), pages[sec_name], ctx.styles["body"])
 
         # Pre-index single-cell and multi-cell group matches.
         max_group_len = max((len(g.cells) for g in self.index.groups), default=1)
         by_id = {c.id: c for c in cells}
+        page_starts = {"new_page", "even_page", "odd_page"}
 
         ci = 0
         while ci < len(cells):
             cell = cells[ci]
+            changed = False
             if ci > 0:
                 changed = (cell.page_layout is not None and cell.page_layout != active) or cell.new_section
                 if changed:
@@ -879,7 +1039,7 @@ class WordLayout:
                     continue
                 if any(current_roles.get(r) != self.index.roles.get(r) for r in cand.roles):
                     continue
-                if any(isinstance(by_id[cid], ImageCell) and cid not in project.images for cid in key):
+                if any(isinstance(by_id[cid], ImageCell) and (cid not in project.images or cid in diverged_cells) for cid in key):
                     continue
                 matched_group = cand
                 break
@@ -912,7 +1072,22 @@ class WordLayout:
                     ci += len(matched_group.cells)
                     continue
 
-            # Fallback: render this single cell cleanly with the standard LMD renderer.
+            # Fallback: suppress redundant explicit page breaks adjacent to next-page section breaks.
+            if cell.type == "page_break" and cell.kind == "page":
+                if changed and ctx.page.start_type in page_starts:
+                    ci += 1
+                    continue
+                next_cell = cells[ci + 1] if ci + 1 < len(cells) else None
+                if next_cell is not None:
+                    next_changed = (
+                        (next_cell.page_layout is not None and next_cell.page_layout != active)
+                        or next_cell.new_section
+                    )
+                    next_layout = next_cell.page_layout or active
+                    if next_changed and pages[next_layout].start_type in page_starts:
+                        ci += 1
+                        continue
+
             RENDERERS[cell.type](ctx, cell)
             ci += 1
 
@@ -923,7 +1098,8 @@ class WordLayout:
     def render(self, project: Project) -> Document:
         is_v3 = self.index.version >= 3
         values, digest = _content_v3_global(project) if is_v3 else _content(project, include_image_hashes=True)
-        if self._can_use_fast_path(project, digest):
+        media_fast_ok = _resolve_media_plan(self.index, project.images)[3] if is_v3 else True
+        if self._can_use_fast_path(project, digest, media_fast_ok=media_fast_ok):
             return self._render_fast(project, values)
         if not is_v3 or not self.index.groups:
             raise LmdError(f"Изменились структура, разметка или изображения проекта. {_PORTABLE}")

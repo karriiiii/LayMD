@@ -203,3 +203,26 @@ def test_simplify_styles_and_compact_flags(tmp_path):
     assert not list((opt_dir / "cells").glob("*.md"))
     rebuilt = Document(lmd.build(opt_dir, tmp_path / "opt.docx"))
     assert [p.text for p in rebuilt.paragraphs] == ["Короткий абзац один.", "Короткий абзац два."]
+
+
+def test_simplify_styles_preserves_space_tab_stops_and_deduplicates(tmp_path):
+    from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
+    from docx.shared import Cm
+
+    src = tmp_path / "tabs.docx"
+    doc = Document()
+    p = doc.add_paragraph("Формула\t(1)")
+    p.paragraph_format.tab_stops.add_tab_stop(Cm(14.92), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.SPACES)
+    p.paragraph_format.tab_stops.add_tab_stop(Cm(15.05), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.SPACES)
+    doc.save(src)
+
+    opt_dir = tmp_path / "opt_tabs"
+    _run("import-docx", src, "-o", opt_dir, "--simplify-styles")
+    opt_proj = lmd.load_project(opt_dir)
+    tab_rules = [r.tab_stops for r in opt_proj.layout.block_rules.values() if r.tab_stops]
+    assert len(tab_rules) == 1
+    body_tabs = tab_rules[0]
+    assert len(body_tabs) == 1
+    assert body_tabs[0].position_cm == 15.0
+    assert body_tabs[0].align == "right"
+    assert body_tabs[0].leader == "spaces"

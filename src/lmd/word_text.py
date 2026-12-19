@@ -1,6 +1,7 @@
 """Apply literal text edits to an existing Word paragraph, preserving its XML runs."""
 
 import re
+from collections import Counter
 from collections.abc import Iterator
 from difflib import SequenceMatcher
 from hashlib import blake2s
@@ -223,8 +224,13 @@ def _restore_span(stamps: list[tuple[int, str]], value: str) -> list[str]:
         return parts
     # Anchor uniquely occurring unchanged middle runs (e.g., punctuation/prose between two edits).
     if right - left >= 2 and (end - start) <= 4096:
+        stamp_counts = Counter(stamps[left:right])
         candidates = sorted(
-            ((k, stamps[k][0], stamps[k][1]) for k in range(left, right) if 3 <= stamps[k][0] <= end - start),
+            (
+                (k, stamps[k][0], stamps[k][1])
+                for k in range(left, right)
+                if stamp_counts[stamps[k]] == 1 and 2 <= stamps[k][0] <= end - start
+            ),
             key=lambda item: item[1],
             reverse=True,
         )
@@ -244,10 +250,22 @@ def _restore_span(stamps: list[tuple[int, str]], value: str) -> list[str]:
                     left_parts = _restore_span(stamps[left:k], value[start:hit])
                     for i, piece in enumerate(left_parts, left):
                         parts[i] = piece
+                elif hit > start:
+                    extra_l = value[start:hit]
+                    if left == 0 or (start > 0 and value[start - 1].isspace()):
+                        parts[k] = extra_l + parts[k]
+                    else:
+                        parts[left - 1] += extra_l
                 if k + 1 < right:
                     right_parts = _restore_span(stamps[k + 1:right], value[hit + size:end])
                     for i, piece in enumerate(right_parts, k + 1):
                         parts[i] = piece
+                elif hit + size < end:
+                    extra_r = value[hit + size:end]
+                    if right == len(parts) or (hit + size < len(value) and value[hit + size].isspace()):
+                        parts[k] += extra_r
+                    else:
+                        parts[right] = extra_r + parts[right]
                 return parts
     total = sum(size for size, _ in stamps[left:right])
     offset, cursor = 0, start

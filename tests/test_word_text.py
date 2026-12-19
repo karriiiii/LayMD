@@ -233,3 +233,29 @@ def test_fill_paragraph_two_edits_keep_middle_punctuation_outside_styled_run():
         ".",
     ]
     assert [bool(r.bold) for r in p.runs] == [False, True, False, True, False]
+
+
+def test_restore_span_preserves_prefix_suffix_and_two_char_separator():
+    from lmd.word_text import _digest, _restore_span
+
+    # Prefix added before first run while second run edited (k == left)
+    s1 = [(5, _digest("HELLO")), (3, _digest("123"))]
+    r1 = _restore_span(s1, "XHELLO456")
+    assert "".join(r1) == "XHELLO456"
+    assert r1[0] == "XHELLO"
+
+    # Edit in first run while suffix added after last run (k + 1 == right)
+    s2 = [(3, _digest("123")), (5, _digest("WORLD"))]
+    r2 = _restore_span(s2, "456WORLDY")
+    assert "".join(r2) == "456WORLDY"
+    assert r2[1] == "WORLDY"
+
+    # 2-char separator ', ' between two edited runs
+    s3 = [(2, _digest("10")), (2, _digest(", ")), (2, _digest("20"))]
+    r3 = _restore_span(s3, "1000, 2000")
+    assert r3 == ["1000", ", ", "2000"]
+
+    # Duplicated stamps in middle must never drop or corrupt text
+    s4 = [(3, _digest("abc")), (3, _digest("abc")), (3, _digest("xyz"))]
+    r4 = _restore_span(s4, "111abc222")
+    assert "".join(r4) == "111abc222"

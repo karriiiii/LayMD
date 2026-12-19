@@ -137,3 +137,26 @@ def test_cells_supply_missing_grid_widths(remove_grid):
     assert not warnings
     assert data.width_cm == pytest.approx(10, abs=0.01)
     assert data.col_widths_percent == pytest.approx([40, 60], abs=0.01)
+
+
+def test_non_hex_shading_and_border_color_do_not_break_table_import():
+    from docx.oxml import OxmlElement
+
+    table = Document().add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "A"
+    table.cell(0, 1).text = "B"
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:fill"), "none")
+    table.cell(0, 0)._tc.get_or_add_tcPr().append(shd)
+    borders = OxmlElement("w:tblBorders")
+    top = OxmlElement("w:top")
+    top.set(qn("w:val"), "single")
+    top.set(qn("w:sz"), "4")
+    top.set(qn("w:color"), "accent1")
+    borders.append(top)
+    table._tbl.tblPr.append(borders)
+    data, _ = read_table(table, [])
+    assert data.rows[0][0].background_hex is None
+    assert data.border_color_hex == "auto"
+    assert [c.text for c in data.rows[0]] == ["A", "B"]

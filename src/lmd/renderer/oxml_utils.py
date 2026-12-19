@@ -115,11 +115,28 @@ def set_character_spacing(style: ParagraphStyle, points: float) -> None:
     )
 
 
+def _numbering_element(document: Document) -> _Element:
+    part = document.part
+    try:
+        return part.part_related_by(RT.NUMBERING).element
+    except KeyError:
+        from docx.opc.constants import CONTENT_TYPE as CT
+        from docx.opc.packuri import PackURI
+        from docx.parts.numbering import NumberingPart
+
+        numbering_el = OxmlElement("w:numbering")
+        numbering_part = NumberingPart(
+            PackURI("/word/numbering.xml"), CT.WML_NUMBERING, numbering_el, part.package,
+        )
+        part.relate_to(numbering_part, RT.NUMBERING)
+        return numbering_part.element
+
+
 def new_list(
     document: Document, ordered: bool = True, start: int = 1,
     *, levels: list[NumberingLevel] | None = None,
 ) -> int:
-    numbering = document.part.numbering_part.element
+    numbering = _numbering_element(document)
     ids = numbering.xpath("./w:abstractNum/@w:abstractNumId")
     abstract_id = max(map(int, ids), default=-1) + 1
     abstract = _word("abstractNum", abstractNumId=abstract_id)
