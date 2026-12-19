@@ -247,3 +247,11 @@ def test_explicit_list_identity_levels_and_start_override():
     assert list_info(child)[:3] == (True, 1, 7)
     assert list_info(other)[:3] == (False, 1, 1)
     assert list_info(root)[3] == list_info(child)[3] != list_info(other)[3]
+
+
+def test_underlined_whitespace_signature_line_preserved():
+    p = Document().add_paragraph("Подпись: ")
+    sig = p.add_run("     ")
+    sig.underline = True
+    events = paragraph_events(p, [])
+    assert events == [("text", "Подпись: <u>&#32;&#32;&#32;&#32;&#32;</u>")]

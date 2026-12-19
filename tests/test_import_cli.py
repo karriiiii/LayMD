@@ -179,3 +179,27 @@ def test_default_build_after_import_does_not_overwrite_word_source(source, monke
     assert original.read_bytes() == before
     _run("build", archive, "-o", "new.docx")
     assert Document("new.docx").paragraphs[0].text == "Введение"
+
+
+def test_simplify_styles_and_compact_flags(tmp_path):
+    from docx.shared import Pt
+
+    src = tmp_path / "noisy.docx"
+    doc = Document()
+    p1 = doc.add_paragraph("Короткий абзац один.")
+    p1.paragraph_format.space_before = Pt(0.15)
+    doc.add_table(1, 1).cell(0, 0).text = "X"
+    p2 = doc.add_paragraph("Короткий абзац два.")
+    p2.paragraph_format.space_before = Pt(0.30)
+    doc.save(src)
+
+    raw_proj = lmd.load_project(lmd.import_docx(src, tmp_path / "raw"))
+    opt_dir = tmp_path / "opt"
+    _run("import-docx", src, "-o", opt_dir, "--simplify-styles", "--compact")
+    opt_proj = lmd.load_project(opt_dir)
+    # Jittered 0.15pt vs 0.30pt collapses cleanly under --simplify-styles!
+    assert len(opt_proj.layout.block_rules) < len(raw_proj.layout.block_rules)
+    # Short single-line prose is inlined directly in manifest.yaml under --compact!
+    assert not list((opt_dir / "cells").glob("*.md"))
+    rebuilt = Document(lmd.build(opt_dir, tmp_path / "opt.docx"))
+    assert [p.text for p in rebuilt.paragraphs] == ["Короткий абзац один.", "Короткий абзац два."]

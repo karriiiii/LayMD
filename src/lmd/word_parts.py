@@ -171,21 +171,80 @@ def split_parts(
         raise LmdError("Ошибка XML исходной вёрстки Word") from exc
 
 
+def validate_parts(
+    parts: dict[str, bytes],
+    media: dict[str, str],
+    images: dict[str, bytes],
+    *,
+    allow_missing_media: bool = False,
+) -> None:
+    """Validate stored Word XML parts and image signatures without opening python-docx."""
+    _validate(parts, media, exporting=False)
+    for name, key in media.items():
+        if key not in images:
+            if allow_missing_media:
+                continue
+            raise LmdError(f"Нет допустимого изображения для {name}")
+        signature = b"\x89PNG\r\n\x1a\n" if _spec(name)[0] == CT.PNG else b"\xff\xd8\xff"
+        if not images[key].startswith(signature):
+            raise LmdError(f"Изменился формат изображения {name}")
+
+
+def _prune_missing_media(
+    validated: dict[str, bytes], media: dict[str, str], missing: set[str],
+) -> dict[str, bytes]:
+    """Remove dangling relationships and content-type overrides for deleted ImageCells."""
+    result = dict(validated)
+    remaining_media = {n: k for n, k in media.items() if n not in missing}
+    names = (set(result) - {_CONTENT_TYPES}) | set(remaining_media)
+    result[_CONTENT_TYPES] = _types(names)
+    for name in list(result):
+        if not (_REL_PATH.fullmatch(name)):
+            continue
+        base = "word/"
+        root = _xml(result[name])
+        changed = False
+        for rel in list(root):
+            if rel.get("TargetMode", "Internal") == "Internal":
+                target = rel.get("Target", "")
+                path = target[1:] if target.startswith("/") else base + target
+                if path in missing:
+                    root.remove(rel)
+                    changed = True
+        if changed:
+            result[name] = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+    return result
+
+
 def join_parts(
-    parts: dict[str, bytes], media: dict[str, str], images: dict[str, bytes],
+    parts: dict[str, bytes],
+    media: dict[str, str],
+    images: dict[str, bytes],
+    *,
+    allow_missing_media: bool = False,
 ) -> WordDocument:
     """Validate the stored subset again before allowing python-docx to open it."""
     try:
+        validated = _validate(parts, media, exporting=False)
+        missing: set[str] = set()
+        for name, key in media.items():
+            if key not in images:
+                if allow_missing_media:
+                    missing.add(name)
+                    continue
+                raise LmdError(f"Нет допустимого изображения для {name}")
+            signature = b"\x89PNG\r\n\x1a\n" if _spec(name)[0] == CT.PNG else b"\xff\xd8\xff"
+            if not images[key].startswith(signature):
+                raise LmdError(f"Изменился формат изображения {name}")
+        if missing:
+            validated = _prune_missing_media(validated, media, missing)
         stream = BytesIO()
         with ZipFile(stream, "w", ZIP_DEFLATED) as package:
-            for name, data in _validate(parts, media, exporting=False).items():
+            for name, data in validated.items():
                 package.writestr(name, data)
             for name, key in media.items():
-                if key not in images:
-                    raise LmdError(f"Нет допустимого изображения для {name}")
-                signature = b"\x89PNG\r\n\x1a\n" if _spec(name)[0] == CT.PNG else b"\xff\xd8\xff"
-                if not images[key].startswith(signature):
-                    raise LmdError(f"Изменился формат изображения {name}")
+                if name in missing:
+                    continue
                 package.writestr(name, images[key])
         return Document(stream)
     except LmdError:

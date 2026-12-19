@@ -132,3 +132,23 @@ def test_archives_only_use_bundled_layouts(tmp_path, name):
         zip_file.writestr("layout.yaml", f"schema_version: 1\nextends: {name}")
     with pytest.raises(LmdError, match="архив"):
         load_project(file)
+
+
+def test_meta_date_validation_and_friendly_hints(project):
+    save(project / "manifest.yaml", meta={"date": "not-a-date"}, cells=[])
+    with pytest.raises(LmdError, match="ISO 8601"):
+        load_project(project)
+
+    (project / "layout.yaml").write_text(
+        "schema_version: 1\nextends: presets/gost_basic.yaml\n"
+        "block_rules:\n  body:\n    color_hex: 000000\n",
+        encoding="utf-8",
+    )
+    save(project / "manifest.yaml", cells=[])
+    with pytest.raises(LmdError, match="кавычки"):
+        load_project(project)
+
+    save(project / "layout.yaml", extends="presets/gost_basic.yaml")
+    save(project / "manifest.yaml", formatting="formatting.json", cells=[])
+    with pytest.raises(LmdError, match="0.5.0"):
+        load_project(project)

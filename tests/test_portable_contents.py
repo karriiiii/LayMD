@@ -1,4 +1,4 @@
-"""Exercise portable Word contents, bookmark positions and run revisions after editing Markdown."""
+"""Verify preserved Word contents, bookmark positions and run revisions after editing Markdown."""
 
 from docx import Document
 from docx.oxml import parse_xml
@@ -11,12 +11,10 @@ def _edited_copy(doc, tmp_path, before, after):
     source = tmp_path / "source.docx"
     doc.save(source)
     preserved = lmd.import_docx(source, tmp_path / "preserved", preserve_word=True)
-    portable = lmd.make_portable(preserved, tmp_path / "portable")
-    assert not (portable / "word-layout").exists()
-    paths = [p for p in (portable / "cells").glob("*.md") if before in p.read_text(encoding="utf-8")]
+    paths = [p for p in (preserved / "cells").glob("*.md") if before in p.read_text(encoding="utf-8")]
     path, = paths
     path.write_text(path.read_text(encoding="utf-8").replace(before, after), encoding="utf-8")
-    archive = lmd.pack(portable, tmp_path / "edited.lmd")
+    archive = lmd.pack(preserved, tmp_path / "edited.lmd")
     return Document(lmd.build(archive, tmp_path / "rebuilt.docx"))
 
 
@@ -107,4 +105,3 @@ def test_revision_ids_survive_edited_run_and_keep_their_boundaries(tmp_path):
         assert result._p.get(qn(attr)) == paragraph._p.get(qn(attr))
     assert result._p.xpath("./w:r/@w:rsidR") == ["00000011", "00000021", "00000031"]
     assert result._p.xpath("./w:r/@w:rsidRPr") == ["00000012", "00000022", "00000032"]
-

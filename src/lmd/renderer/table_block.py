@@ -3,6 +3,7 @@
 from itertools import accumulate, pairwise
 
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Emu, Pt, Twips
 from docx.table import _Cell
@@ -50,6 +51,11 @@ def create_table_grid(
     width = ctx.width
     if data and (data.width_cm or data.width_percent):
         preferred = table._tbl.tblPr.find(qn("w:tblW"))
+        if preferred is None:
+            preferred = OxmlElement("w:tblW")
+            table._tbl.tblPr.insert_element_before(
+                preferred, "w:jc", "w:tblInd", "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook"
+            )
         if data.width_cm:
             width = min(ctx.width, Cm(data.width_cm))
             kind, value = "dxa", Emu(width).twips

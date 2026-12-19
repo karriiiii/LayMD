@@ -341,3 +341,23 @@ def test_import_and_rebuild_preserves_equal_sized_sections(tmp_path):
     assert first.footer._element.xpath(".//w:instrText/text()") == [" PAGE "]
     assert second.footer.paragraphs[0].text == "Без нумерации"
     assert not second.footer._element.xpath(".//w:instrText")
+
+
+def test_duplicate_page_layouts_are_deduplicated_with_new_section(tmp_path):
+    doc = Document()
+    doc.add_paragraph("Раздел 1")
+    doc.add_section(WD_SECTION.NEW_PAGE)
+    doc.add_paragraph("Раздел 2")
+    s3 = doc.add_section(WD_SECTION.NEW_PAGE)
+    s3.page_width, s3.page_height = Mm(297), Mm(210)
+    s3.orientation = WD_ORIENT.LANDSCAPE
+    doc.add_paragraph("Раздел 3")
+    src = tmp_path / "dups.docx"
+    doc.save(src)
+    proj = lmd.load_project(lmd.import_docx(src, tmp_path / "proj"))
+    # Only 2 unique page layouts (portrait + landscape), NOT 3!
+    assert len(proj.layout.page_layouts) == 2
+    assert proj.manifest.cells[1].new_section is True
+    rebuilt = Document(lmd.build(proj, tmp_path / "rebuilt.docx"))
+    assert len(rebuilt.sections) == 3
+    assert rebuilt.sections[2].orientation == WD_ORIENT.LANDSCAPE

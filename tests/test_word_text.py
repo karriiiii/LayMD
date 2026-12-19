@@ -207,3 +207,29 @@ def test_strip_mismatch_and_bad_specs_do_not_mutate():
         assert etree.tostring(p._p) == stripped
     assert not fill_paragraph(p._p, spec, "Выход")
     assert etree.tostring(p._p) == stripped
+
+
+def test_fill_paragraph_two_edits_keep_middle_punctuation_outside_styled_run():
+    doc = Document()
+    p = doc.add_paragraph("За отчётный период зафиксировано ")
+    r1 = p.add_run("14 инцидентов")
+    r1.bold = True
+    p.add_run(", а среднее время восстановления (MTTR) достигло ")
+    r2 = p.add_run("42,8 мин")
+    r2.bold = True
+    p.add_run(".")
+
+    spec = strip_paragraph(p._p, p.text)
+    updated = (
+        "За отчётный период зафиксировано 6 инцидентов"
+        ", а среднее время восстановления (MTTR) достигло 18,4 мин."
+    )
+    assert fill_paragraph(p._p, spec, updated)
+    assert [r.text for r in p.runs] == [
+        "За отчётный период зафиксировано ",
+        "6 инцидентов",
+        ", а среднее время восстановления (MTTR) достигло ",
+        "18,4 мин",
+        ".",
+    ]
+    assert [bool(r.bold) for r in p.runs] == [False, True, False, True, False]

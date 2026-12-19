@@ -11,6 +11,7 @@ __pycache__/
 htmlcov/
 build/
 dist/
+benchmark/
 
 # Local builds and Word lock files
 *.docx

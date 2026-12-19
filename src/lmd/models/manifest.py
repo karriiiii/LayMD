@@ -1,9 +1,9 @@
 """Manifest schema. Discriminated unions keep errors local to the offending cell."""
 
-from datetime import date as Date
+from datetime import date as Date, datetime
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 
 from .layout import Name, Schema, Side, Version
 from .table import TableData
@@ -18,10 +18,21 @@ class Metadata(Schema):
     language: str = Field(default="", max_length=255)
     date: Date | Annotated[str, Field(max_length=255)] | None = None
 
+    @field_validator("date")
+    @classmethod
+    def check_date(cls, value: Date | str | None) -> Date | str | None:
+        if isinstance(value, str) and value:
+            try:
+                datetime.fromisoformat(value)
+            except ValueError as exc:
+                raise ValueError("Дата должна быть в формате ISO 8601, например 2026-03-31") from exc
+        return value
+
 
 class Cell(Schema):
     id: Name
     page_layout: Name | None = None
+    new_section: bool = False
     role: Name | None = None
 
 
@@ -114,15 +125,12 @@ class Manifest(Schema):
     meta: Metadata = Field(default_factory=Metadata)
     layout: Name = "./layout.yaml"
     word_layout: bool = False
-    formatting: Name | None = None
     math: bool = True
     default_page_layout: Name = "default"
     cells: list[DocumentCell]
 
     @model_validator(mode="after")
     def unique_ids(self) -> Self:
-        if self.word_layout and self.formatting:
-            raise ValueError("Нельзя одновременно использовать word_layout и formatting")
         seen = set()
         bookmarks = set()
         for cell in self.cells:

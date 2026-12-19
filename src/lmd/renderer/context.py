@@ -39,6 +39,17 @@ class RenderContext:
         for cell in self.project.manifest.cells:
             if isinstance(cell, TextCell):
                 self.bookmarks.update(cell.bookmarks)
+        # Avoid colliding with bookmark IDs already present in preserved Word XML.
+        existing = self.document.element.body.xpath(".//w:bookmarkStart/@w:id")
+        if existing:
+            nums = []
+            for raw in existing:
+                try:
+                    nums.append(int(raw))
+                except ValueError:
+                    pass
+            if nums:
+                self.next_bookmark = max(nums) + 1
 
     def list_id(self, name: str) -> int:
         if name not in self.list_ids:
@@ -54,11 +65,33 @@ class RenderContext:
     def install_styles(self) -> None:
         styles = self.document.styles
         normal = styles["Normal"]
-        for index, (role, rule) in enumerate(self.project.layout.block_rules.items()):
-            style = styles.add_style(f"LMD {role}", WD_STYLE_TYPE.PARAGRAPH)
-            # Word style IDs generated from names can collide when a role contains spaces.
-            style.style_id = f"LmdStyle{index}"
-            style.base_style = normal
+        by_name = {
+            s.name: s for s in styles
+            if s.type == WD_STYLE_TYPE.PARAGRAPH and s.name
+        }
+        used_ids = {s.style_id for s in styles if s.style_id}
+        next_idx = 0
+        for role, rule in self.project.layout.block_rules.items():
+            name = f"LMD {role}"
+            if name in by_name:
+                style = by_name[name]
+                # Clear properties that add/append instead of replacing.
+                ppr = style.element.pPr
+                if ppr is not None:
+                    for tag in ("w:tabs", "w:outlineLvl"):
+                        ppr.remove_all(tag)
+                rpr = style.element.rPr
+                if rpr is not None:
+                    rpr.remove_all("w:spacing")
+            else:
+                style = styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+                # Word style IDs generated from names can collide when a role contains spaces.
+                while f"LmdStyle{next_idx}" in used_ids:
+                    next_idx += 1
+                style.style_id = f"LmdStyle{next_idx}"
+                used_ids.add(style.style_id)
+                next_idx += 1
+                style.base_style = normal
             self.styles[role] = style
             font = style.font
             font.name = rule.font

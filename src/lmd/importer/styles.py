@@ -129,8 +129,9 @@ def _role(name: str, settings: dict) -> str:
 class Styles:
     """Store shared paragraph formats once and leave semantic markup in Markdown."""
 
-    def __init__(self, document: Document, warnings: list[str]):
+    def __init__(self, document: Document, warnings: list[str], *, simplify: bool = False):
         self.warnings = warnings
+        self.simplify = simplify
         self.theme = _theme_fonts(document)
         self.defaults = {"font": "Calibri", "size_pt": 11,
                          **_style_settings(_defaults(document), self.theme, {})}
@@ -206,6 +207,26 @@ class Styles:
                     settings[key] = values.pop()
                 elif len(values) > 1:
                     self.warnings.append("Разные шрифты, цвета или кегли внутри абзаца упрощены.")
+        if self.simplify:
+            for key in ("left_indent_cm", "right_indent_cm", "first_line_indent_cm"):
+                if key in settings and settings[key] is not None:
+                    q = round(settings[key] * 20) / 20  # 0.05 cm grid
+                    settings[key] = 0.0 if abs(q) < 0.05 else q
+            for key in ("space_before_pt", "space_after_pt"):
+                if key in settings and settings[key] is not None:
+                    q = round(settings[key] * 2) / 2  # 0.5 pt grid
+                    settings[key] = 0.0 if abs(q) < 0.5 else q
+            if "character_spacing_pt" in settings and settings["character_spacing_pt"] is not None:
+                if abs(settings["character_spacing_pt"]) <= 0.15:
+                    settings["character_spacing_pt"] = 0.0
+            if settings.get("tab_stops"):
+                # Drop decorative micro tab stops unless they have visible leaders (e.g., TOC dots).
+                kept = [
+                    {**t, "position_cm": round(t["position_cm"] * 4) / 4}
+                    for t in settings["tab_stops"]
+                    if t.get("leader", "spaces") != "spaces"
+                ]
+                settings["tab_stops"] = kept
         # Fill defaults before comparison. An explicit zero can cancel inherited formatting.
         rule = BlockRule.model_validate(settings)
         settings = rule.model_dump()

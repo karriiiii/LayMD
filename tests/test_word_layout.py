@@ -1,6 +1,8 @@
-"""An imported layout is an empty Word template, never a cached return value."""
+"""Hybrid preserved-Word layout: exact fast path + per-cell structural editing."""
 
 import json
+import struct
+import zlib
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -60,6 +62,9 @@ def test_cli_empty_template_and_copy_after_original_moved(tmp_path):
         root = etree.fromstring(z.read("word-layout/word/document.xml"))
         assert len(list(root.iter(qn("w:t")))) > 5
         assert not any(n.text for n in root.iter(qn("w:t")))
+        idx = json.loads(z.read("word-layout/index.json").decode())
+        assert idx["version"] == 3
+        assert idx["groups"]
         assert "Введение" not in z.read("word-layout/index.json").decode()
     src.rename(tmp_path / "moved")
     project = load_project(target)
@@ -94,28 +99,64 @@ def test_edit_markdown_and_table_then_pack(tmp_path):
     assert unpack(project, tmp_path / "again").is_dir()
 
 
-@pytest.mark.parametrize("edit", ["layout", "paragraph", "markup", "image"])
-def test_structural_change_requires_explicit_portable_layout(tmp_path, edit):
-    folder = import_docx(sample(tmp_path), tmp_path / "layout", preserve_word=True)
+def _solid_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_hybrid_allows_image_replace_and_updates_aspect_ratio(tmp_path):
+    folder = import_docx(sample(tmp_path), tmp_path / "edit", preserve_word=True)
+    picture = next((folder / "assets").iterdir())
+    # Create a 200x200 square PNG (different ratio from original 3:1 loans.png)
+    new_png = _solid_png(200, 200, (20, 120, 180))
+    picture.write_bytes(new_png)
+    rebuilt = Document(build(folder, tmp_path / "swapped.docx"))
+    assert [p.blob for p in rebuilt.part.package.image_parts] == [new_png]
+    shape, = rebuilt.inline_shapes
+    assert shape.width == Cm(4)
+    assert abs(shape.height - Cm(4)) < Cm(0.05)
+
+
+@pytest.mark.parametrize("edit", ["layout", "paragraph", "markup"])
+def test_hybrid_structural_edits_rebuild_only_changed_cells(tmp_path, edit):
+    folder = import_docx(sample(tmp_path), tmp_path / "hybrid", preserve_word=True)
     if edit == "layout":
         layout = folder / "layout.yaml"
         cfg = yaml.safe_load(layout.read_text("utf-8"))
         cfg["block_rules"]["body"]["size_pt"] = 17
-        layout.write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    elif edit == "image":
-        picture = next((folder / "assets").iterdir())
-        picture.write_bytes(picture.read_bytes() + b"changed")
+        layout.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
     else:
         source = next((folder / "cells").glob("*.md"))
         value = source.read_text("utf-8")
-        value = value + "\nВставка\n" if edit == "paragraph" else value.replace("Повтор", "*Повтор*")
+        value = value + "\nВставка\n" if edit == "paragraph" else value.replace("Повтор", "*Повтор*", 1)
         source.write_text(value, encoding="utf-8")
-    with pytest.raises(LmdError, match="word_layout: false"):
-        load_project(folder)
-    manifest = folder / "manifest.yaml"
-    manifest.write_text(manifest.read_text("utf-8").replace("word_layout: true", "word_layout: false"),
-                        encoding="utf-8")
-    assert build(folder, tmp_path / "portable.docx").is_file()
+    rebuilt = Document(build(folder, tmp_path / "hybrid.docx"))
+    # Untouched table properties must stay preserved from Word XML!
+    assert rebuilt.tables[0].rows[1].height == Pt(20)
+    assert rebuilt.tables[0].cell(0, 0)._tc.grid_span == 2
+    if edit == "paragraph":
+        assert any(p.text == "Вставка" for p in rebuilt.paragraphs)
+    elif edit == "markup":
+        assert any(r.italic and r.text == "Повтор" for p in rebuilt.paragraphs for r in p.runs)
+
+
+def test_hybrid_delete_image_cell(tmp_path):
+    folder = import_docx(sample(tmp_path), tmp_path / "del_img", preserve_word=True)
+    manifest_path = folder / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text("utf-8"))
+    data["cells"] = [c for c in data["cells"] if c["type"] != "image"]
+    manifest_path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    rebuilt = Document(build(folder, tmp_path / "no_img.docx"))
+    assert len(rebuilt.inline_shapes) == 0
+    assert len(rebuilt.tables) == 1
 
 
 def test_broken_layout_rejected_before_build(tmp_path):

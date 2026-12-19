@@ -165,6 +165,7 @@ class _Parser:
 
     def sequence(self, *stops):
         nodes = []
+        open_parens: list[int] = []
         pending = 0
         while token := self.peek():
             if token in stops and not pending:
@@ -172,7 +173,34 @@ class _Parser:
             if ")" in stops:
                 pending += (token == "(") - (token == ")")
             base = self.atom()
-            nodes.extend(_scripted(base, self.scripts()))
+            is_plain_open = (
+                len(base) == 1
+                and base[0].tag == qn("m:r")
+                and base[0].find(qn("m:rPr")) is None
+                and base[0].find(qn("m:t")) is not None
+                and base[0].find(qn("m:t")).text == "("
+            )
+            is_plain_close = (
+                len(base) == 1
+                and base[0].tag == qn("m:r")
+                and base[0].find(qn("m:rPr")) is None
+                and base[0].find(qn("m:t")) is not None
+                and base[0].find(qn("m:t")).text == ")"
+            )
+            scripts = self.scripts()
+            if is_plain_open and not scripts:
+                open_parens.append(len(nodes))
+                nodes.extend(base)
+            elif is_plain_close and open_parens:
+                start_idx = open_parens.pop()
+                if scripts:
+                    inner = nodes[start_idx + 1:]
+                    del nodes[start_idx:]
+                    nodes.extend(_scripted([_delimited("(", ")", [inner])], scripts))
+                else:
+                    nodes.extend(base)
+            else:
+                nodes.extend(_scripted(base, scripts))
         return nodes
 
     def scripts(self):
@@ -288,7 +316,7 @@ class _Parser:
             self.take()
             values = self.sequence(")")
             self.expect(")")
-            return [_delimited("(", ")", [values])]
+            return _scripted([_delimited("(", ")", [values])], self.scripts())
         return _scripted(self.atom(), self.scripts())
 
     def nary(self, name):

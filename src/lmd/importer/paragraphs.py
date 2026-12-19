@@ -117,6 +117,8 @@ class _Format(NamedTuple):
         # Spaces next to a Markdown delimiter must be outside it.
         core = text.strip()
         if not core:
+            if self.underline and text:
+                return f"<u>{text.replace(' ', '&#32;')}</u>"
             return text
         prefix = text[:len(text) - len(text.lstrip())]
         suffix = text[len(text.rstrip()):]

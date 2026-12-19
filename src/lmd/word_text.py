@@ -192,7 +192,7 @@ def strip_paragraph(element: _Element, value: str) -> str | None:
 
 
 def _restore_span(stamps: list[tuple[int, str]], value: str) -> list[str]:
-    """Anchor identical fragments at both ends, then use the old run proportions."""
+    """Anchor identical fragments at both ends and uniquely in the middle."""
     left, right = 0, len(stamps)
     start, end = 0, len(value)
     parts = [""] * right
@@ -221,6 +221,34 @@ def _restore_span(stamps: list[tuple[int, str]], value: str) -> list[str]:
         else:
             parts[left - 1] += extra
         return parts
+    # Anchor uniquely occurring unchanged middle runs (e.g., punctuation/prose between two edits).
+    if right - left >= 2 and (end - start) <= 4096:
+        candidates = sorted(
+            ((k, stamps[k][0], stamps[k][1]) for k in range(left, right) if 3 <= stamps[k][0] <= end - start),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        for k, size, digest in candidates:
+            hit = -1
+            unique = False
+            for pos in range(start, end - size + 1):
+                if _digest(value[pos:pos + size]) == digest:
+                    if hit >= 0:
+                        unique = False
+                        break
+                    hit = pos
+                    unique = True
+            if unique:
+                parts[k] = value[hit:hit + size]
+                if k > left:
+                    left_parts = _restore_span(stamps[left:k], value[start:hit])
+                    for i, piece in enumerate(left_parts, left):
+                        parts[i] = piece
+                if k + 1 < right:
+                    right_parts = _restore_span(stamps[k + 1:right], value[hit + size:end])
+                    for i, piece in enumerate(right_parts, k + 1):
+                        parts[i] = piece
+                return parts
     total = sum(size for size, _ in stamps[left:right])
     offset, cursor = 0, start
     for i in range(left, right):

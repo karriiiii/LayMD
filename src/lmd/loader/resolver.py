@@ -26,7 +26,6 @@ from .archive import open_project
 from .markdown import parse_markdown, split_math
 
 if TYPE_CHECKING:
-    from ..formatting import Formatting
     from ..word_layout import WordLayout
 
 Model = TypeVar("Model", bound=BaseModel)
@@ -49,7 +48,6 @@ class Project:
     word_layout: "WordLayout | None" = field(default=None, repr=False)
     equations: Equations = field(default_factory=Equations, repr=False)
     table_parts: dict[str, list[tuple[str, str]]] = field(default_factory=dict, repr=False)
-    formatting: "Formatting | None" = field(default=None, repr=False)
 
 
 def _check_strings(value: Any, path: Path) -> None:
@@ -108,8 +106,18 @@ def _validate(schema: type[Model], values: dict, path: Path) -> Model:
     except ValidationError as exc:
         problems = []
         for error in exc.errors(include_url=False, include_input=False):
-            name = ".".join(map(str, error["loc"])) or schema.__name__
-            problems.append(f"{name}: {error['msg']}")
+            loc = error["loc"]
+            name = ".".join(map(str, loc)) or schema.__name__
+            msg = error["msg"]
+            etype = error.get("type", "")
+            last = str(loc[-1]) if loc else ""
+            if etype == "string_type" and last in ("color_hex", "background_hex", "border_color_hex"):
+                msg += " (возьмите hex-цвет в кавычки, например '000000' или 'D9E2EC')"
+            elif etype == "string_type" and last == "id":
+                msg += " (возьмите числовой id в кавычки, например '1')"
+            elif etype == "extra_forbidden" and last == "formatting":
+                msg += " (поле formatting удалено в lmd 0.5.0; используйте гибридный word_layout: true или чистый layout.yaml)"
+            problems.append(f"{name}: {msg}")
         raise LmdError(f"{path}: " + "\n".join(problems)) from exc
 
 
@@ -291,15 +299,6 @@ def _load_folder(root: Path, *, archived: bool) -> Project:
         from ..word_layout import WordLayout
 
         project.word_layout = WordLayout.read(root)
-        # Validate the XML package and text bindings during validate and pack too.
-        project.word_layout.render(project)
-    elif manifest.formatting:
-        from ..formatting import Formatting
-
-        file = _source(root, manifest.formatting, "", (".json",))
-        project.formatting = _validate(Formatting, _read(file), file)
-        try:
-            project.formatting.check()
-        except LmdError as exc:
-            raise LmdError(f"{file}: {exc}") from exc
+        # Lightweight validation avoids rendering the full Document twice on build.
+        project.word_layout.validate(project)
     return project

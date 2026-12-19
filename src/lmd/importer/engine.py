@@ -1,6 +1,7 @@
 """Import Word documents into standalone, editable v1 projects."""
 
 from datetime import time
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
@@ -58,31 +59,49 @@ def _table_values(table: TableData) -> dict:
     return data
 
 
-def _save_cell(root: Path, index: int, block: dict) -> dict:
+def _save_cell(root: Path, index: int, block: dict, *, compact: bool = False) -> dict:
     kind = block["type"]
     name = f"{kind}_{index:03}"
     if "markdown" in block:
-        block["source"] = f"cells/{index:03}_text.md"
-        (root / block["source"]).write_text(block.pop("markdown") + "\n", encoding="utf-8", newline="\n")
+        md = block.pop("markdown")
+        if compact and "\n" not in md and len(md) <= 180 and "~~~" not in md and "```" not in md:
+            block["content"] = md
+        else:
+            block["source"] = f"cells/{index:03}_text.md"
+            (root / block["source"]).write_text(md + "\n", encoding="utf-8", newline="\n")
     if kind == "table":
         block["source"] = f"cells/{index:03}_table.yaml"
         _write_yaml(root / block["source"], _table_values(block.pop("data")))
     if kind == "formula":
-        block["source"] = f"cells/{index:03}_formula.tex"
-        (root / block["source"]).write_text(block.pop("latex") + "\n", encoding="utf-8", newline="\n")
+        latex = block.pop("latex")
+        if compact and "\n" not in latex and len(latex) <= 120:
+            block["latex"] = latex
+        else:
+            block["source"] = f"cells/{index:03}_formula.tex"
+            (root / block["source"]).write_text(latex + "\n", encoding="utf-8", newline="\n")
     return {"id": name, **{k: v for k, v in block.items() if v is not None}}
 
 
-def _write_project(document: WordDocument, root: Path, preserve_word: bool = False) -> list[str]:
+def _write_project(
+    document: WordDocument,
+    root: Path,
+    preserve_word: bool = False,
+    *,
+    simplify_styles: bool = False,
+    compact: bool = False,
+) -> list[str]:
     (root / "cells").mkdir()
     (root / "assets").mkdir()
     warnings: list[str] = []
-    styles = Styles(document, warnings)
+    styles = Styles(document, warnings, simplify=simplify_styles)
     numbering = Numbering(document, warnings)
     bookmarks = document_bookmarks(document)
     images = ImageFiles(root, warnings)
     cells = []
     pages = {}
+    seen_pages: dict[str, str] = {}
+    prev_page_name: str | None = None
+    next_sec_idx = 2
     counters = {"table": 0, "figure": 0}
     sections = list(document.sections)
     for index, items in enumerate(body_sections(document, warnings)):
@@ -91,16 +110,31 @@ def _write_project(document: WordDocument, root: Path, preserve_word: bool = Fal
         else:
             warnings.append("Нет описания раздела Word. Использован книжный A4.")
             page = PageLayout(page_number=PageNumber(show=False))
-        name = "default" if not index else f"section_{index + 1:03}"
-        pages[name] = page.model_dump(exclude_none=True)
+        dumped = page.model_dump(exclude_none=True)
+        fp = json.dumps(dumped, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        if index == 0:
+            name = "default"
+            pages[name] = dumped
+            seen_pages[fp] = name
+        elif fp in seen_pages:
+            name = seen_pages[fp]
+        else:
+            name = f"section_{next_sec_idx:03}"
+            next_sec_idx += 1
+            pages[name] = dumped
+            seen_pages[fp] = name
         blocks = list(read_blocks(items, styles, images, warnings, bookmarks))
         start = len(cells)
         for block in group_text(attach_captions(blocks, counters), numbering):
-            cells.append(_save_cell(root, len(cells) + 1, block))
+            cells.append(_save_cell(root, len(cells) + 1, block, compact=compact))
         if start == len(cells):
-            cells.append(_save_cell(root, start + 1, {"type": "text", "content": ""}))
+            cells.append(_save_cell(root, start + 1, {"type": "text", "content": ""}, compact=compact))
         if index:
-            cells[start]["page_layout"] = name
+            if name == prev_page_name:
+                cells[start]["new_section"] = True
+            else:
+                cells[start]["page_layout"] = name
+        prev_page_name = name
     manifest = {
         "schema_version": 1, "meta": _metadata(document, warnings), "layout": "./layout.yaml",
         "default_page_layout": "default", "math": True, "cells": cells,
@@ -127,6 +161,7 @@ def _write_project(document: WordDocument, root: Path, preserve_word: bool = Fal
 def import_docx(
     source: str | Path, destination: str | Path | None = None, *,
     warnings: list[str] | None = None, preserve_word: bool = False,
+    simplify_styles: bool = False, compact: bool = False,
 ) -> Path:
     """Write a validated project folder or .lmd archive. Existing work is preserved."""
     source = Path(source)
@@ -142,11 +177,17 @@ def import_docx(
                 raise LmdError(f"Архив уже существует: {target}. Укажите другое имя.")
             with TemporaryDirectory(prefix="lmd-import-") as folder:
                 root = Path(folder)
-                notes = _write_project(document, root, preserve_word)
+                notes = _write_project(
+                    document, root, preserve_word,
+                    simplify_styles=simplify_styles, compact=compact,
+                )
                 pack(root, target)  # Also validates every reference before publication.
         else:
             with project_directory(target) as root:
-                notes = _write_project(document, root, preserve_word)
+                notes = _write_project(
+                    document, root, preserve_word,
+                    simplify_styles=simplify_styles, compact=compact,
+                )
                 load_project(root)
     except LmdError:
         raise

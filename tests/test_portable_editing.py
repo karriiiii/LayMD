@@ -1,4 +1,4 @@
-"""Check editable portable copies through the public API and a reopened DOCX."""
+"""Check hybrid preserved-Word editing through the public API and a reopened DOCX."""
 
 import yaml
 from docx import Document
@@ -18,10 +18,6 @@ def _preserve(doc, tmp_path):
     return lmd.import_docx(path, tmp_path / "preserved", preserve_word=True)
 
 
-def _portable(doc, tmp_path):
-    return lmd.make_portable(_preserve(doc, tmp_path), tmp_path / "portable")
-
-
 def _edit(root, pattern, before, after):
     path, = (root / "cells").glob(pattern)
     content = path.read_text(encoding="utf-8")
@@ -33,7 +29,7 @@ def _write_yaml(path, data):
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def test_text_edits_on_both_sides_of_conversion_keep_paragraph_and_run_properties(tmp_path):
+def test_text_edits_keep_paragraph_and_run_properties(tmp_path):
     doc = Document()
     paragraph = doc.add_paragraph("Стадия ")
     paragraph.paragraph_format.left_indent = Pt(13.5)
@@ -45,11 +41,9 @@ def test_text_edits_on_both_sides_of_conversion_keep_paragraph_and_run_propertie
     middle._r.get_or_add_rPr().append(parse_xml(f'<w:spacing {nsdecls("w")} w:val="-3"/>'))
     paragraph.add_run(" для печати").italic = True
 
-    original = _preserve(doc, tmp_path)
-    _edit(original, "*.md", "черновая", "промежуточная")
-    portable = lmd.make_portable(original, tmp_path / "portable")
-    _edit(portable, "*.md", "промежуточная", "итоговая")
-    archive = lmd.pack(portable, tmp_path / "edited.lmd")
+    project = _preserve(doc, tmp_path)
+    _edit(project, "*.md", "черновая", "итоговая")
+    archive = lmd.pack(project, tmp_path / "edited.lmd")
     rebuilt = Document(lmd.build(archive, tmp_path / "edited.docx"))
     result, = rebuilt.paragraphs
     assert result.paragraph_format.left_indent == Pt(13.5)
@@ -82,8 +76,8 @@ def test_section_geometry_and_distinct_word_headers_and_footers(tmp_path):
     footer._p.append(parse_xml(f'<w:fldSimple {nsdecls("w")} w:instr="PAGE"/>'))
     doc.add_paragraph("Приложение")
 
-    portable = _portable(doc, tmp_path)
-    rebuilt = Document(lmd.build(portable, tmp_path / "pages.docx"))
+    project = _preserve(doc, tmp_path)
+    rebuilt = Document(lmd.build(project, tmp_path / "pages.docx"))
     cover, appendix = rebuilt.sections
     assert (cover.page_width.twips, cover.page_height.twips) == (Mm(210).twips, Mm(297).twips)
     assert cover.different_first_page_header_footer
@@ -116,9 +110,9 @@ def test_table_edits_keep_spans_exact_height_and_word_borders(tmp_path):
         f'<w:tcBorders {nsdecls("w")}><w:bottom w:val="double" w:color="AD435E" w:sz="14"/></w:tcBorders>'
     ))
 
-    portable = _portable(doc, tmp_path)
-    _edit(portable, "*.yaml", "Запад", "Север")
-    rebuilt = Document(lmd.build(portable, tmp_path / "table.docx"))
+    project = _preserve(doc, tmp_path)
+    _edit(project, "*.yaml", "Запад", "Север")
+    rebuilt = Document(lmd.build(project, tmp_path / "table.docx"))
     result, = rebuilt.tables
     assert result.cell(1, 1)._tc is result.cell(0, 0)._tc
     assert result.cell(1, 1).text == "Регион"
@@ -135,17 +129,17 @@ def test_changed_role_takes_precedence_over_saved_word_formatting(tmp_path):
     paragraph = doc.add_paragraph("Заключение")
     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     paragraph.runs[0].font.size = Pt(9)
-    portable = _portable(doc, tmp_path)
-    layout = portable / "layout.yaml"
+    project = _preserve(doc, tmp_path)
+    layout = project / "layout.yaml"
     rules = yaml.safe_load(layout.read_bytes())
     rules["block_rules"]["summary"] = {"align": "center", "size_pt": 21}
     _write_yaml(layout, rules)
-    manifest = portable / "manifest.yaml"
+    manifest = project / "manifest.yaml"
     data = yaml.safe_load(manifest.read_bytes())
     data["cells"][0]["role"] = "summary"
     _write_yaml(manifest, data)
 
-    paragraph, = Document(lmd.build(portable, tmp_path / "role.docx")).paragraphs
+    paragraph, = Document(lmd.build(project, tmp_path / "role.docx")).paragraphs
     assert paragraph.text == "Заключение"
     assert paragraph.style.paragraph_format.alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert paragraph.style.font.size == Pt(21)
@@ -158,15 +152,15 @@ def test_insert_and_reorder_keep_word_properties_with_their_original_cells(tmp_p
     doc.add_paragraph("Первый").paragraph_format.space_before = Pt(9)
     doc.add_table(1, 1).cell(0, 0).text = "Таблица"
     doc.add_paragraph("Второй").paragraph_format.space_before = Pt(18)
-    portable = _portable(doc, tmp_path)
-    manifest = portable / "manifest.yaml"
+    project = _preserve(doc, tmp_path)
+    manifest = project / "manifest.yaml"
     data = yaml.safe_load(manifest.read_bytes())
     first, table, second = data["cells"]
     added = {"type": "text", "id": "inserted", "content": "Добавленный **блок**"}
     data["cells"] = [second, added, table, first]
     _write_yaml(manifest, data)
 
-    rebuilt = Document(lmd.build(portable, tmp_path / "reordered.docx"))
+    rebuilt = Document(lmd.build(project, tmp_path / "reordered.docx"))
     assert [p.text for p in rebuilt.paragraphs] == ["Второй", "Добавленный блок", "Первый"]
     second, inserted, first = rebuilt.paragraphs
     assert second.paragraph_format.space_before == Pt(18)

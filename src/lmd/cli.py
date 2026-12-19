@@ -1,5 +1,6 @@
 """Command-line entry point for Layout Markdown."""
 
+import json
 from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -9,6 +10,7 @@ import typer
 from rich.console import Console
 
 from . import LmdError, build, import_docx, load_project, make_portable, pack, unpack
+from .outline import format_outline, outline_data
 
 app = typer.Typer(help="Сборка документов и импорт из Word в Layout Markdown.", no_args_is_help=True)
 console = Console(markup=False, highlight=False)
@@ -92,15 +94,38 @@ def import_docx_command(
     destination: Destination = None,
     output: OutputOption = None,
     preserve_word: Annotated[bool, typer.Option(
-        "--preserve-word", help="Сохранить точную разметку Word для сборки с исходной структурой."
+        "--preserve-word", help="Сохранить исходную разметку Word с гибридным редактированием по ячейкам."
+    )] = False,
+    simplify_styles: Annotated[bool, typer.Option(
+        "--simplify-styles", help="Квантовать отступы и интервалы, чтобы сократить число дублей стилей в layout.yaml."
+    )] = False,
+    compact: Annotated[bool, typer.Option(
+        "--compact", help="Сохранять короткие одноабзацные тексты и формулы прямо в manifest.yaml."
     )] = False,
 ) -> None:
     """Импортировать DOCX в папку проекта или архив .lmd рядом с исходником."""
     with _diagnostics():
         notes: list[str] = []
         target = _output(destination, output) or source.with_suffix(".lmd")
-        result = import_docx(source, target, warnings=notes, preserve_word=preserve_word)
+        result = import_docx(
+            source, target, warnings=notes, preserve_word=preserve_word,
+            simplify_styles=simplify_styles, compact=compact,
+        )
         _saved_project(result, notes)
+
+
+@app.command("outline")
+def outline_command(
+    project: ProjectPath = Path("."),
+    as_json: Annotated[bool, typer.Option("--json", help="Вывести карту проекта в формате JSON.")] = False,
+) -> None:
+    """Показать компактную карту ячеек, зон страниц и заголовков проекта."""
+    with _diagnostics():
+        loaded = load_project(project)
+        if as_json:
+            console.print(json.dumps(outline_data(loaded), ensure_ascii=False, indent=2))
+        else:
+            console.print(format_outline(loaded))
 
 
 @app.command("portable")

@@ -117,3 +117,25 @@ def test_annotations_and_operator_name():
 def test_invalid_math_is_a_project_error(formula):
     with pytest.raises(LmdError, match="LaTeX"):
         to_omml(formula)
+
+
+def test_parenthesized_bases_and_sum_operands_keep_scripts():
+    s = to_omml(r"s=\sqrt{\frac{1}{n-1}\sum_{i=1}^{n}(x_i-\bar{x})^2}")
+    nary, = _xpath(s, ".//m:nary")
+    assert _xpath(nary, "m:e/m:sSup/m:sup//m:t/text()") == ["2"]
+    assert _xpath(nary, "m:e/m:sSup/m:e/m:d/m:dPr/*/@m:val") == ["(", ")"]
+
+    tco = to_omml(r"\frac{C_t}{(1+r)^t}")
+    sup, = _xpath(tco, ".//m:den/m:sSup")
+    assert _xpath(sup, "m:e/m:d/m:dPr/*/@m:val") == ["(", ")"]
+    assert _text(sup.find(qn("m:e"))) == "1+r"
+    assert _text(sup.find(qn("m:sup"))) == "t"
+
+    nested = to_omml(r"((x+1)^2+y)^3")
+    outer, = _xpath(nested, "m:sSup")
+    assert _text(outer.find(qn("m:sup"))) == "3"
+    assert _xpath(outer, "m:e/m:d/m:e/m:sSup/m:sup//m:t/text()") == ["2"]
+
+    interval = to_omml(r"[0,1)")
+    assert _text(interval) == "[0,1)"
+    assert not _xpath(interval, ".//m:d")
