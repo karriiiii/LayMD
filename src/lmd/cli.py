@@ -1,6 +1,7 @@
 """Command-line entry point for Layout Markdown."""
 
 import json
+import sys
 from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -22,6 +23,19 @@ Destination = Annotated[Path | None, typer.Argument(help="Выходной пу�
 OutputOption = Annotated[Path | None, typer.Option("--output", "-o", help="Выходной путь")]
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        encoding = (getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+        if encoding not in ("utf-8", "utf8"):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def _version(show: bool) -> None:
     if show:
         try:
@@ -39,6 +53,7 @@ def main(
     )] = False,
 ) -> None:
     """Сборка документов и импорт из Word в Layout Markdown."""
+    _configure_stdio()
 
 
 @contextmanager
@@ -193,3 +208,8 @@ def unpack_command(
     with _diagnostics():
         result = unpack(archive, _output(destination, output) or Path(archive.stem))
         console.print(f"Проект распакован в {result}")
+
+
+def run() -> None:
+    _configure_stdio()
+    app()

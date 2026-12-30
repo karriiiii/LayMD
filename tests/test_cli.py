@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from docx import Document
@@ -6,6 +9,7 @@ from typer.testing import CliRunner
 from lmd.cli import app
 
 runner = CliRunner()
+SAMPLE = Path(__file__).resolve().parents[1] / "examples" / "sample_report"
 
 
 def run(*args):
@@ -37,6 +41,38 @@ def test_all_commands(tmp_path, monkeypatch):
 
 def test_version_flag():
     assert run("--version").strip().startswith("lmd 0.")
+
+
+def test_cli_handles_cp1252_stdio(tmp_path):
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp1252"
+    env.pop("PYTHONUTF8", None)
+
+    def invoke(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "lmd", *args],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    help_res = invoke("--help")
+    assert help_res.returncode == 0, help_res.stderr.decode("utf-8", errors="replace")
+
+    val_res = invoke("validate", str(SAMPLE))
+    assert val_res.returncode == 0, val_res.stderr.decode("utf-8", errors="replace")
+    assert "Проверка пройдена" in val_res.stdout.decode("utf-8")
+
+    out_docx = tmp_path / "out.docx"
+    build_res = invoke("build", str(SAMPLE), "-o", str(out_docx))
+    assert build_res.returncode == 0, build_res.stderr.decode("utf-8", errors="replace")
+    assert out_docx.is_file()
+
+    err_res = invoke("validate", str(tmp_path / "missing"))
+    assert err_res.returncode == 1
+    stderr_text = err_res.stderr.decode("utf-8")
+    assert "Ошибка" in stderr_text
+    assert "UnicodeEncodeError" not in stderr_text
 
 
 def test_readable_errors_and_init_preserves_files(tmp_path):
