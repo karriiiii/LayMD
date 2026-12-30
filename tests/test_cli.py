@@ -35,6 +35,10 @@ def test_all_commands(tmp_path, monkeypatch):
     assert Path("Мой отчёт.lmd").is_file()
 
 
+def test_version_flag():
+    assert run("--version").strip().startswith("lmd 0.")
+
+
 def test_readable_errors_and_init_preserves_files(tmp_path):
     run("init", tmp_path)
     file = tmp_path / "cells/01_intro.md"

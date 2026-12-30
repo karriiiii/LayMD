@@ -2,7 +2,7 @@
 
 import json
 from contextlib import contextmanager
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated
 
@@ -24,7 +24,11 @@ OutputOption = Annotated[Path | None, typer.Option("--output", "-o", help="Вы�
 
 def _version(show: bool) -> None:
     if show:
-        console.print(f"lmd {version('lmd')}")
+        try:
+            pkg_version = version("laymd")
+        except PackageNotFoundError:
+            pkg_version = version("lmd")
+        console.print(f"lmd {pkg_version}")
         raise typer.Exit()
 
 

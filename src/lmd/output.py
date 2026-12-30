@@ -31,7 +31,7 @@ def atomic_output(output: Path) -> Iterator[BinaryIO]:
 def is_link(path: Path) -> bool:
     """A directory junction can also leave the project tree on Windows."""
     attrs = getattr(path.lstat(), "st_file_attributes", 0)
-    return path.is_symlink() or bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return path.is_symlink() or bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
 @contextmanager

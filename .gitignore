@@ -3,20 +3,39 @@
 venv/
 __pycache__/
 *.py[cod]
+*.so
+*.egg
 *.egg-info/
+.eggs/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.hypothesis/
+.tox/
+.nox/
 .coverage*
+coverage.xml
 htmlcov/
 build/
 dist/
-benchmark/
+wheels/
+.python-version
 
-# Local builds and Word lock files
+# Local benchmarks, tests data, builds, and Office lock files
+benchmark/
+tests/test_docx/
 *.docx
 *.lmd
 ~$*
+
+# Backups, logs, and local env files
+*.bak
+*.orig
+*.swp
+*~
+*.log
+.env
+.env.*
 
 # Editor and OS files
 .idea/

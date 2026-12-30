@@ -139,7 +139,6 @@ def test_hybrid_structural_edits_rebuild_only_changed_cells(tmp_path, edit):
         value = value + "\nВставка\n" if edit == "paragraph" else value.replace("Повтор", "*Повтор*", 1)
         source.write_text(value, encoding="utf-8")
     rebuilt = Document(build(folder, tmp_path / "hybrid.docx"))
-    # Untouched table properties must stay preserved from Word XML!
     assert rebuilt.tables[0].rows[1].height == Pt(20)
     assert rebuilt.tables[0].cell(0, 0)._tc.grid_span == 2
     if edit == "paragraph":

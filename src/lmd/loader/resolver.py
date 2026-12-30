@@ -224,7 +224,8 @@ def _load_inputs(project: Project, root: Path) -> None:
                     latex = path.read_text(encoding="utf-8-sig").strip()
                     _check_strings(latex, path)
                 else:
-                    assert cell.latex is not None
+                    if cell.latex is None:
+                        raise LmdError("Отсутствует выражение latex")
                     latex = cell.latex
                 project.equations.register(root, latex)
                 project.texts[cell.id] = latex
@@ -233,7 +234,8 @@ def _load_inputs(project: Project, root: Path) -> None:
                     path = _source(root, cell.source, "cells", (".yaml", ".yml", ".json"))
                     project.tables[cell.id] = _validate(TableData, _read(path), path)
                 else:
-                    assert cell.data is not None  # Guaranteed by the tagged manifest model.
+                    if cell.data is None:
+                        raise LmdError("Отсутствуют данные таблицы")
                     project.tables[cell.id] = cell.data
                 for row, col, entry in project.tables[cell.id].placements():
                     if project.manifest.math and isinstance(entry.text, str) and "$" in entry.text:

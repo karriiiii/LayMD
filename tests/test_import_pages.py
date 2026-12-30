@@ -355,7 +355,6 @@ def test_duplicate_page_layouts_are_deduplicated_with_new_section(tmp_path):
     src = tmp_path / "dups.docx"
     doc.save(src)
     proj = lmd.load_project(lmd.import_docx(src, tmp_path / "proj"))
-    # Only 2 unique page layouts (portrait + landscape), NOT 3!
     assert len(proj.layout.page_layouts) == 2
     assert proj.manifest.cells[1].new_section is True
     rebuilt = Document(lmd.build(proj, tmp_path / "rebuilt.docx"))

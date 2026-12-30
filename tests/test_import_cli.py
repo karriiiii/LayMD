@@ -197,9 +197,7 @@ def test_simplify_styles_and_compact_flags(tmp_path):
     opt_dir = tmp_path / "opt"
     _run("import-docx", src, "-o", opt_dir, "--simplify-styles", "--compact")
     opt_proj = lmd.load_project(opt_dir)
-    # Jittered 0.15pt vs 0.30pt collapses cleanly under --simplify-styles!
     assert len(opt_proj.layout.block_rules) < len(raw_proj.layout.block_rules)
-    # Short single-line prose is inlined directly in manifest.yaml under --compact!
     assert not list((opt_dir / "cells").glob("*.md"))
     rebuilt = Document(lmd.build(opt_dir, tmp_path / "opt.docx"))
     assert [p.text for p in rebuilt.paragraphs] == ["Короткий абзац один.", "Короткий абзац два."]

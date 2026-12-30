@@ -447,7 +447,6 @@ def _build_groups(
     if not cells or not body_nodes:
         return []
 
-    # Map global slot -> cell_idx and global eq -> cell_idx
     slot_to_cell: list[int] = []
     eq_to_cell: list[int] = []
     captions: Counter = Counter()
@@ -456,7 +455,6 @@ def _build_groups(
         slot_to_cell.extend([ci] * len(c_vals))
         eq_to_cell.extend([ci] * c_eqs)
 
-    # Map global w:p index -> top-level body node index
     p_to_node: dict[int, int] = {}
     p_counter = 0
     for ni, node in enumerate(body_nodes):
@@ -464,7 +462,6 @@ def _build_groups(
             p_to_node[p_counter] = ni
             p_counter += 1
 
-    # Map global m:oMath index -> (top-level body node index, local eq index in node)
     eq_in_node: dict[int, list[int]] = defaultdict(list)
     eq_counter = 0
     for ni, node in enumerate(body_nodes):
@@ -472,7 +469,6 @@ def _build_groups(
             eq_in_node[ni].append(eq_counter)
             eq_counter += 1
 
-    # Disjoint-set union over cells and nodes linked by bindings/tables/images/equations
     parent_c = list(range(len(cells)))
 
     def find(x: int) -> int:
@@ -499,7 +495,6 @@ def _build_groups(
         if not owners:
             continue
         node_cells[ni].update(owners)
-        # Convert global paragraph index to local index within body_nodes[ni]
         first_p_in_node = next(k for k, v in p_to_node.items() if v == ni)
         local_p = b.paragraph - first_p_in_node
         node_bindings[ni].append((local_p, b))
@@ -509,14 +504,12 @@ def _build_groups(
             if ei < len(eq_to_cell):
                 node_cells[ni].add(eq_to_cell[ei])
 
-    # Match TableCells to w:tbl nodes in order
     tbl_cells = [ci for ci, c in enumerate(cells) if isinstance(c, TableCell)]
     tbl_nodes = [ni for ni, node in enumerate(body_nodes) if node.tag == qn("w:tbl")]
     if len(tbl_cells) == len(tbl_nodes):
         for ci, ni in zip(tbl_cells, tbl_nodes, strict=True):
             node_cells[ni].add(ci)
 
-    # Match ImageCells to drawing nodes by relationship -> media -> cell.id
     part = document.part
     rid_to_key = {}
     for rid, rel_part in part.related_parts.items():
@@ -599,13 +592,11 @@ def _build_groups(
     if len(assigned_cells) != len(cells):
         return []
 
-    # Union all cells sharing a node, and enforce contiguous cell intervals
     for ni, owners in node_cells.items():
         it = sorted(owners)
         for a, b in zip(it, it[1:]):
             union(a, b)
 
-    # Also ensure every cell interval is contiguous
     changed = True
     while changed:
         changed = False
@@ -619,13 +610,11 @@ def _build_groups(
                     union(lo, ci)
                     changed = True
 
-    # Build final ordered groups (ensure node lists are also disjoint across groups)
     for ni, owners in node_cells.items():
         roots = {find(ci) for ci in owners}
         root = min(roots)
         for r in roots:
             union(root, r)
-    # Recompute cleanly after final unions
     final_cells: dict[int, list[int]] = defaultdict(list)
     final_nodes: dict[int, list[int]] = defaultdict(list)
     for ci in range(len(cells)):
@@ -658,7 +647,6 @@ def _build_groups(
         lo_n, hi_n = group_range[target_root]
         group_range[target_root] = (min(lo_n, ni), max(hi_n, ni))
 
-    # Verify strict 1:1 non-overlap and contiguous node order
     used_nodes: set[int] = set()
     result: list[CellGroup] = []
     for root in sorted(final_cells, key=lambda r: final_cells[r][0]):
@@ -670,7 +658,6 @@ def _build_groups(
             return []
         used_nodes.update(n_idxs)
         c_ids = [cells[i].id for i in c_idxs]
-        # Compute local slot base offset for this group
         local_slot_map: dict[int, int] = {}
         local_slot_counter = 0
         for ci in c_idxs:
@@ -678,7 +665,6 @@ def _build_groups(
                 if owner == ci:
                     local_slot_map[s] = local_slot_counter
                     local_slot_counter += 1
-        # Collect local bindings (paragraph index relative to concatenated group nodes)
         local_bindings: list[Binding] = []
         p_offset = 0
         for ni in n_idxs:
@@ -852,7 +838,6 @@ class WordLayout:
             media_fast_ok = True
             validate_parts(self.parts, self.index.media, project.images, allow_missing_media=False)
 
-        # Validate binding stamps and strict monotonic indices upfront
         previous = -1
         for b in self.index.bindings:
             if b.paragraph <= previous:
@@ -936,7 +921,6 @@ class WordLayout:
         ctx = RenderContext(document, project, pages[active])
         ctx.install_styles()
 
-        # Extract all original section properties (intermediate + trailing) and detach body nodes.
         trailing_sect = body.find(qn("w:sectPr"))
         saved_sects: list[etree._Element] = []
         orig_nodes: list[etree._Element] = []
@@ -954,19 +938,16 @@ class WordLayout:
         if trailing_sect is not None:
             saved_sects.append(deepcopy(trailing_sect))
 
-        # Index saved sections by (name, layout_hash) for O(1) reuse of untouched headers/footers.
         snap_by_key: dict[tuple[str, str], deque[etree._Element]] = defaultdict(deque)
         for snap in self.index.sections:
             if snap.sect_pr_index < len(saved_sects):
                 snap_by_key[(snap.name, snap.layout_hash)].append(saved_sects[snap.sect_pr_index])
 
-        # Index captured CellGroups by their ordered tuple of cell IDs.
         groups_by_cells: dict[tuple[str, ...], CellGroup] = {
             tuple(g.cells): g for g in self.index.groups
         }
         current_roles = _role_hashes(project)
 
-        # Track equation source slices per cell in manifest order.
         cell_eq_sources: dict[str, list[str]] = {}
         eq_cursor = 0
         tmp_cap: Counter = Counter()
@@ -1010,7 +991,6 @@ class WordLayout:
             if not reused:
                 configure_section(Section(new_sect, document.part), pages[sec_name], ctx.styles["body"])
 
-        # Pre-index single-cell and multi-cell group matches.
         max_group_len = max((len(g.cells) for g in self.index.groups), default=1)
         by_id = {c.id: c for c in cells}
         page_starts = {"new_page", "even_page", "odd_page"}
@@ -1027,7 +1007,6 @@ class WordLayout:
                     ctx.page = pages[active]
                     ctx.column = 0
 
-            # Try matching the longest captured CellGroup starting at ci
             matched_group: CellGroup | None = None
             for length in range(min(max_group_len, len(cells) - ci), 0, -1):
                 key = tuple(cells[j].id for j in range(ci, ci + length))
@@ -1045,7 +1024,6 @@ class WordLayout:
                 break
 
             if matched_group is not None:
-                # Hydrate a deep copy of the original XML nodes with live text, captions, and equations.
                 probe_counters = ctx.counters.copy()
                 g_values: list[str] = []
                 g_eqs: list[str] = []

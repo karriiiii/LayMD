@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]"
+
+      - name: Run pytest
+        run: pytest -q
+
+      - name: Smoke test CLI on examples
+        run: |
+          lmd --version
+          lmd validate examples/sample_report
+          lmd build examples/sample_report -o smoke_sample.docx
+          lmd validate examples/equations
+          lmd build examples/equations -o smoke_equations.docx
+
+  build:
+    name: Build & verify distributions
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip build "twine>=6.1"
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Validate distributions with twine
+        run: twine check --strict dist/*
+
+      - name: Verify built wheel
+        run: |
+          python -m venv .wheel-test
+          .wheel-test/bin/pip install dist/*.whl
+          .wheel-test/bin/lmd --version
+          .wheel-test/bin/lmd outline examples/sample_report --json
+          .wheel-test/bin/lmd build examples/sample_report -o wheel_sample.docx
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+          retention-days: 14
