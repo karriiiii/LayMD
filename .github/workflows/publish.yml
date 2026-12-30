@@ -1,7 +1,8 @@
-name: Publish to PyPI
+name: Release & Publish
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
@@ -9,9 +10,72 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    name: Check release version
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Determine whether to release
+        id: check
+        run: |
+          git fetch --tags --force
+          python - <<'EOF'
+          import os
+          import subprocess
+          import tomllib
+
+          with open("pyproject.toml", "rb") as f:
+              version = tomllib.load(f)["project"]["version"]
+          tag = f"v{version}"
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+
+          if ref_type == "tag":
+              if ref_name != tag:
+                  raise SystemExit(
+                      f"Tag {ref_name!r} does not match pyproject.toml version {tag!r}"
+                  )
+              should_release = True
+              reason = f"Tag push {tag} matches pyproject.toml"
+          else:
+              existing = subprocess.check_output(
+                  ["git", "tag", "--list", tag], text=True
+              ).strip()
+              should_release = not bool(existing)
+              reason = (
+                  f"Tag {tag} does not exist yet — starting release"
+                  if should_release
+                  else f"Tag {tag} already exists — skipping release"
+              )
+
+          print(reason)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"should_release={'true' if should_release else 'false'}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"version={version}\n")
+          EOF
+
   build:
-    name: Build & verify release
+    name: Build & test (Linux)
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -20,20 +84,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Verify tag matches pyproject.toml version
-        if: github.ref_type == 'tag'
-        run: |
-          python -c "
-          import os, tomllib
-          tag = os.environ['GITHUB_REF_NAME']
-          with open('pyproject.toml', 'rb') as f:
-              version = tomllib.load(f)['project']['version']
-          expected = f'v{version}'
-          if tag != expected:
-              raise SystemExit(f'Tag {tag!r} does not match pyproject.toml version {expected!r}')
-          print(f'Verified tag {tag} matches pyproject.toml')
-          "
 
       - name: Install dependencies and build tools
         run: |
@@ -56,10 +106,67 @@ jobs:
           path: dist/*
           retention-days: 14
 
+  verify-windows:
+    name: Verify tests & CLI (Windows)
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]"
+
+      - name: Run pytest
+        run: pytest -q
+
+      - name: Smoke test CLI on examples
+        run: |
+          lmd --version
+          lmd validate examples/sample_report
+          lmd build examples/sample_report -o smoke_sample.docx
+
+  github-release:
+    name: Create tag & GitHub Release
+    needs: [prepare, build, verify-windows]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists — skipping."
+          else
+            gh release create "${TAG}" dist/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG}" \
+              --generate-notes
+          fi
+
   publish-pypi:
     name: Publish to PyPI (Trusted Publishing)
-    needs: build
-    if: github.ref_type == 'tag'
+    needs: [prepare, build, verify-windows]
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -75,25 +182,3 @@ jobs:
 
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
-
-  github-release:
-    name: Create GitHub Release
-    needs: [build, publish-pypi]
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-dists
-          path: dist/
-
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "${GITHUB_REF_NAME}" \
-            --generate-notes
