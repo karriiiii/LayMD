@@ -1,5 +1,4 @@
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,6 +7,55 @@ from lmd import build, pack, unpack
 from lmd.output import atomic_output
 
 SAMPLE = Path(__file__).resolve().parents[1] / "examples/sample_report"
+
+
+def _dacl_sddl(path: Path) -> str:
+    """Return the access-control SDDL string for a file or directory on Windows."""
+    import ctypes
+    from ctypes import wintypes
+
+    se_file_object = 1
+    dacl_security_information = 0x00000004
+    sddl_revision_1 = 1
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.ULONG),
+    ]
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    sd = ctypes.c_void_p()
+    err = advapi32.GetNamedSecurityInfoW(
+        str(path), se_file_object, dacl_security_information,
+        None, None, None, None, ctypes.byref(sd),
+    )
+    if err != 0:
+        raise ctypes.WinError(err)
+    try:
+        sddl = wintypes.LPWSTR()
+        ok = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd, sddl_revision_1, dacl_security_information,
+            ctypes.byref(sddl), None,
+        )
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return sddl.value
+        finally:
+            kernel32.LocalFree(sddl)
+    finally:
+        kernel32.LocalFree(sd)
 
 
 def test_output_failure_preserves_original_and_cleans_up(tmp_path):
@@ -33,21 +81,16 @@ def test_outputs_inherit_the_same_permissions_as_sibling_files(tmp_path):
     (folder / "empty").mkdir()
     unpack(archive, folder / "empty")
 
-    # Compare DACLs without depending on specific local account names or SIDs.
-    check = r"""
-    $ErrorActionPreference = 'Stop'
-    function Get-AccessRules([string]$Path) {
-        (Get-Acl -LiteralPath $Path).GetSecurityDescriptorSddlForm('Access')
-    }
-    $expected = Get-AccessRules 'reference'
-    foreach ($path in 'report.lmd', 'report.docx', 'new/manifest.yaml', 'empty/manifest.yaml',
-             'new/assets/loans.png', 'empty/assets/loans.png') {
-        if ((Get-AccessRules $path) -ne $expected) {
-            throw "Unexpected permissions on $path"
-        }
-    }
-    if ((Get-AccessRules 'new') -ne (Get-AccessRules 'empty')) {
-        throw 'Unexpected permissions on the extracted directory'
-    }
-    """
-    subprocess.run(["powershell.exe", "-NoProfile", "-Command", check], cwd=folder, check=True)
+    # Compare DACLs via Win32 API without spawning powershell.exe or relying on account names/SIDs.
+    expected = _dacl_sddl(folder / "reference")
+    assert expected.startswith("D:")
+    for rel in (
+        "report.lmd",
+        "report.docx",
+        "new/manifest.yaml",
+        "empty/manifest.yaml",
+        "new/assets/loans.png",
+        "empty/assets/loans.png",
+    ):
+        assert _dacl_sddl(folder / rel) == expected, f"Unexpected permissions on {rel}"
+    assert _dacl_sddl(folder / "new") == _dacl_sddl(folder / "empty")
